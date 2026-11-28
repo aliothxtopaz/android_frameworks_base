@@ -187,7 +187,7 @@ android_library {
         "extphonelib",
     ],
 
-    kotlincflags: ["-Xjvm-default=enable -jvm-target 11"],
+    kotlincflags: ["-Xjvm-default=enable", "-jvm-target=11"],
 
     plugins: ["dagger2-compiler"],
 
