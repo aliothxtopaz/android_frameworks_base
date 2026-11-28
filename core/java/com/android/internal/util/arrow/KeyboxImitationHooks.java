@@ -5,20 +5,19 @@
  * SPDX-FileCopyrightText: 2025 Project-PenguinOS
  * SPDX-License-Identifier: Apache-2.0
  *
- * Real-key leaf hacking adapted from Lunaris-AOSP frameworks_base (16.2) /
- * Project-PenguinOS CertificateHacker. The software certificate-generation
- * path is kept only as a fallback for keys that cannot be created in the TEE.
+ * Real-key leaf hacking and the software key GENERATE path are adapted from
+ * Lunaris-AOSP frameworks_base (16.2) CertificateHacker/CertificateGenerator.
  */
 package com.android.internal.util.arrow;
 
+import android.app.ActivityThread;
 import android.hardware.security.keymint.Algorithm;
-import android.hardware.security.keymint.KeyOrigin;
 import android.hardware.security.keymint.KeyParameter;
 import android.hardware.security.keymint.KeyParameterValue;
 import android.hardware.security.keymint.KeyPurpose;
+import android.hardware.security.keymint.SecurityLevel;
 import android.hardware.security.keymint.Tag;
 import android.os.Process;
-import android.system.keystore2.Authorization;
 import android.system.keystore2.IKeystoreSecurityLevel;
 import android.system.keystore2.KeyDescriptor;
 import android.system.keystore2.KeyEntryResponse;
@@ -27,6 +26,7 @@ import android.util.Log;
 
 import com.android.internal.util.arrow.KeyboxChainGenerator.KeyGenParameters;
 
+import java.security.KeyPair;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -45,22 +45,199 @@ public class KeyboxImitationHooks {
     // called from inside the hack itself.
     private static final ThreadLocal<Boolean> sInHack = ThreadLocal.withInitial(() -> false);
 
+    // Default TrickyStore targets: the Play Integrity check runs inside GMS,
+    // DroidGuard (shared GMS UID) and Play Store. Kept small on purpose; other
+    // apps still get the real TEE key plus the leaf hack.
+    private static final String[] PIF_TARGET_PACKAGES = {
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.android.vending",
+            "com.google.android.contactkeys",
+            "com.google.android.ims",
+            "com.google.android.safetycore",
+            "com.google.android.apps.walletnfcrel",
+    };
+
     /**
-     * Cached cert-generation fallback. Only populated when a real key could not
-     * be created at all, so a fake key entry can never replace a usable TEE key.
+     * The SPI runs in the requesting app process, so its own packages are the
+     * reliable way to decide whether this is a Play Integrity target.
      */
-    public static KeyEntryResponse getFallbackKeyEntry(KeyDescriptor descriptor) {
-        KeyEntryResponse spoofed = KeyboxUtils.retrieve(Process.myUid(), descriptor.alias);
-        if (spoofed == null) {
+    public static boolean isSpoofTargetProcess() {
+        try {
+            if (ActivityThread.getPackageManager() == null) {
+                return false;
+            }
+            String[] packages = ActivityThread.getPackageManager()
+                    .getPackagesForUid(Process.myUid());
+            if (packages == null) {
+                return false;
+            }
+            for (String pkg : packages) {
+                for (String target : PIF_TARGET_PACKAGES) {
+                    if (target.equals(pkg)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to resolve requesting packages", e);
+        }
+        return false;
+    }
+
+    private interface KeyImporter {
+        KeyMetadata importKey(KeyDescriptor descriptor, KeyParameter[] args, int flags,
+                byte[] keyData) throws Exception;
+    }
+
+    /**
+     * Lunaris-AOSP "GENERATE" mode, adapted to the Android 13 SPI: make the
+     * software key here, sign its attestation certificate with the keybox, then
+     * import the private key into keystore2 and persist the certificate.
+     *
+     * Unlike the old fallback this key really signs, so DroidGuard gets a
+     * working attested key even when the TEE refuses ATTESTATION_ID_* (-66) or
+     * cannot attest at all.
+     *
+     * @return imported metadata, or null to let the caller use the real TEE.
+     */
+    /** Keystore2 binder variant used by the KeyStoreSecurityLevel backstop. */
+    public static KeyMetadata maybeGenerateImportedKey(IKeystoreSecurityLevel level,
+            KeyDescriptor descriptor, Collection<KeyParameter> args, int flags,
+            boolean isStrongBox) {
+        return maybeGenerateImportedKey(descriptor, args, flags, isStrongBox,
+                (d, a, f, k) -> level.importKey(d, null, a, f, k));
+    }
+
+    /** KeyStoreSecurityLevel wrapper variant used by the KeyPairGeneratorSpi. */
+    public static KeyMetadata maybeGenerateImportedKey(
+            android.security.KeyStoreSecurityLevel level, KeyDescriptor descriptor,
+            Collection<KeyParameter> args, int flags, boolean isStrongBox) {
+        return maybeGenerateImportedKey(descriptor, args, flags, isStrongBox,
+                (d, a, f, k) -> level.importKey(d, null, java.util.Arrays.asList(a), f, k));
+    }
+
+    private static KeyMetadata maybeGenerateImportedKey(KeyDescriptor descriptor,
+            Collection<KeyParameter> args, int flags, boolean isStrongBox,
+            KeyImporter importer) {
+        if (isStrongBox || !KeyProviderManager.isKeyboxAvailable()
+                || sInHack.get()) {
             return null;
         }
-        if (!KeyProviderManager.isKeyboxAvailable()) {
-            KeyboxUtils.remove(Process.myUid(), descriptor.alias);
+
+        KeyParameter[] parameters = args.toArray(new KeyParameter[args.size()]);
+        KeyGenParameters params = new KeyGenParameters(parameters);
+
+        if (params.attestationChallenge == null
+                || params.purpose == null || !params.purpose.contains(KeyPurpose.SIGN)
+                || !params.noAuthRequired
+                || (params.algorithm != Algorithm.EC && params.algorithm != Algorithm.RSA)) {
             return null;
         }
-        Log.i(TAG, "Using cert-generation fallback for " + descriptor.alias
-                + " uid=" + Process.myUid());
-        return spoofed;
+        if ("CURVE_25519".equals(params.ecCurveName)) {
+            return null;
+        }
+        if (!isSpoofTargetProcess()) {
+            return null;
+        }
+
+        int uid = Process.myUid();
+        try {
+            KeyboxUtils.remove(uid, descriptor.alias);
+            KeyPair keyPair = KeyboxChainGenerator.generateSoftwareKeyPair(params);
+            if (keyPair == null) {
+                return null;
+            }
+            List<Certificate> chain = KeyboxChainGenerator.generateCertChain(
+                    uid, descriptor, params, keyPair, SecurityLevel.TRUSTED_ENVIRONMENT);
+            if (chain == null || chain.isEmpty()) {
+                return null;
+            }
+
+            KeyParameter[] importArgs = importArguments(parameters, params);
+            byte[] privateKey = keyPair.getPrivate().getEncoded();
+            if (privateKey == null) {
+                return null;
+            }
+            KeyMetadata metadata;
+            try {
+                metadata = importer.importKey(descriptor, importArgs, flags, privateKey);
+            } finally {
+                java.util.Arrays.fill(privateKey, (byte) 0);
+            }
+            if (metadata == null) {
+                return null;
+            }
+
+            KeyDescriptor importedKey = metadata.key != null ? metadata.key : descriptor;
+            Certificate[] chainArray = chain.toArray(new Certificate[0]);
+            KeyboxUtils.putCertificateChain(metadata, chainArray);
+            boolean persisted = KeyboxUtils.persistCertificateChain(importedKey, chainArray);
+            if (persisted) {
+                KeyboxUtils.markKeyboxSigned(uid, descriptor.alias);
+            }
+            Log.i(TAG, "Generated and imported software key for " + descriptor.alias
+                    + " uid=" + uid
+                    + " certs=" + chain.size()
+                    + " persisted=" + persisted
+                    + " os=" + params.osVersion
+                    + " patch=" + params.osPatchLevel
+                    + " " + leafInfo(chainArray));
+            return metadata;
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to generate/import software key for " + descriptor.alias, e);
+            return null;
+        }
+    }
+
+    /**
+     * KeyMint.importKey() must not receive generation-only attestation or
+     * certificate tags, but it does need the curve/exponent of the key material.
+     * Ported from Lunaris-AOSP AndroidKeyStoreKeyPairGeneratorSpi
+     * constructKeyImportArguments().
+     */
+    private static KeyParameter[] importArguments(KeyParameter[] parameters,
+            KeyGenParameters params) {
+        List<KeyParameter> importArgs = new ArrayList<>(parameters.length);
+        for (KeyParameter parameter : parameters) {
+            switch (parameter.tag) {
+                case Tag.ATTESTATION_CHALLENGE:
+                case Tag.ATTESTATION_APPLICATION_ID:
+                case Tag.ATTESTATION_ID_BRAND:
+                case Tag.ATTESTATION_ID_DEVICE:
+                case Tag.ATTESTATION_ID_PRODUCT:
+                case Tag.ATTESTATION_ID_SERIAL:
+                case Tag.ATTESTATION_ID_IMEI:
+                case Tag.ATTESTATION_ID_MEID:
+                case Tag.ATTESTATION_ID_MANUFACTURER:
+                case Tag.ATTESTATION_ID_MODEL:
+                case Tag.INCLUDE_UNIQUE_ID:
+                case Tag.DEVICE_UNIQUE_ATTESTATION:
+                case Tag.RESET_SINCE_ID_ROTATION:
+                case Tag.KEY_SIZE:
+                case Tag.EC_CURVE:
+                case Tag.RSA_PUBLIC_EXPONENT:
+                case Tag.CERTIFICATE_NOT_BEFORE:
+                case Tag.CERTIFICATE_NOT_AFTER:
+                case Tag.CERTIFICATE_SERIAL:
+                case Tag.CERTIFICATE_SUBJECT:
+                    break;
+                default:
+                    importArgs.add(parameter);
+                    break;
+            }
+        }
+        KeyParameter parameter = new KeyParameter();
+        if (params.algorithm == Algorithm.EC) {
+            parameter.tag = Tag.EC_CURVE;
+            parameter.value = KeyParameterValue.ecCurve(params.ecCurve);
+        } else {
+            parameter.tag = Tag.RSA_PUBLIC_EXPONENT;
+            parameter.value = KeyParameterValue.longInteger(params.rsaPublicExponent != null
+                    ? params.rsaPublicExponent.longValue() : 65537L);
+        }
+        importArgs.add(parameter);
+        return importArgs.toArray(new KeyParameter[0]);
     }
 
     /**
@@ -178,55 +355,14 @@ public class KeyboxImitationHooks {
     }
 
     /**
-     * Software key + keybox-signed leaf fallback. This key cannot perform TEE
-     * signing, so it is only used when the real generateKey() threw.
+     * Backstop for calls that reach KeyStoreSecurityLevel without passing
+     * through the KeyPairGeneratorSpi gate. It now imports a real software key
+     * (Lunaris GENERATE mode) instead of returning a certificate for a key the
+     * TEE never created.
      */
     public static KeyMetadata generateFallbackKey(IKeystoreSecurityLevel level,
-            KeyDescriptor descriptor, Collection<KeyParameter> args) {
-        if (!KeyProviderManager.isKeyboxAvailable()) {
-            return null;
-        }
-
-        KeyGenParameters params = new KeyGenParameters(
-                args.toArray(new KeyParameter[args.size()]));
-
-        if (params.attestationChallenge == null) {
-            return null;
-        }
-
-        if (params.purpose == null || !params.purpose.contains(KeyPurpose.SIGN)) {
-            return null;
-        }
-
-        if (!params.noAuthRequired) {
-            return null;
-        }
-
-        if (params.algorithm != Algorithm.EC && params.algorithm != Algorithm.RSA) {
-            Log.w(TAG, "Unsupported algorithm: " + params.algorithm);
-            return null;
-        }
-
-        int uid = Process.myUid();
-        try {
-            List<Certificate> chain = KeyboxChainGenerator.generateCertChain(
-                    uid, descriptor, params);
-            if (chain == null || chain.isEmpty()) {
-                return null;
-            }
-            KeyEntryResponse response = buildResponse(level, chain, params, descriptor);
-            if (response == null) {
-                return null;
-            }
-            KeyboxUtils.append(uid, descriptor.alias, response);
-            Log.w(TAG, "cert-generation fallback for " + descriptor.alias + " uid=" + uid
-                    + " os=" + params.osVersion + " patch=" + params.osPatchLevel
-                    + " (real key unavailable; signing will not work)");
-            return response.metadata;
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to generate fallback key", e);
-            return null;
-        }
+            KeyDescriptor descriptor, Collection<KeyParameter> args, int flags) {
+        return maybeGenerateImportedKey(level, descriptor, args, flags, false);
     }
 
     /**
@@ -289,134 +425,6 @@ public class KeyboxImitationHooks {
         if (chain.length == 0 || !(chain[0] instanceof X509Certificate)) return "";
         X509Certificate leaf = (X509Certificate) chain[0];
         return "leafIssuer=" + leaf.getIssuerX500Principal().getName();
-    }
-
-    private static KeyEntryResponse buildResponse(
-            IKeystoreSecurityLevel level,
-            List<Certificate> chain,
-            KeyGenParameters params,
-            KeyDescriptor descriptor
-    ) {
-        try {
-            KeyEntryResponse response = new KeyEntryResponse();
-            KeyMetadata metadata = new KeyMetadata();
-            metadata.keySecurityLevel = params.securityLevel;
-
-            KeyboxUtils.putCertificateChain(metadata, chain.toArray(new Certificate[chain.size()]));
-
-            KeyDescriptor d = new KeyDescriptor();
-            d.domain = descriptor.domain;
-            d.nspace = descriptor.nspace;
-            d.alias = descriptor.alias;
-            metadata.key = d;
-
-            List<Authorization> authorizations = new ArrayList<>();
-            Authorization a;
-
-            for (Integer i : params.purpose) {
-                a = new Authorization();
-                a.keyParameter = new KeyParameter();
-                a.keyParameter.tag = Tag.PURPOSE;
-                a.keyParameter.value = KeyParameterValue.keyPurpose(i);
-                a.securityLevel = params.securityLevel;
-                authorizations.add(a);
-            }
-
-            for (Integer i : params.digest) {
-                a = new Authorization();
-                a.keyParameter = new KeyParameter();
-                a.keyParameter.tag = Tag.DIGEST;
-                a.keyParameter.value = KeyParameterValue.digest(i);
-                a.securityLevel = params.securityLevel;
-                authorizations.add(a);
-            }
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.ALGORITHM;
-            a.keyParameter.value = KeyParameterValue.algorithm(params.algorithm);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.KEY_SIZE;
-            a.keyParameter.value = KeyParameterValue.integer(params.keySize);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.EC_CURVE;
-            a.keyParameter.value = KeyParameterValue.ecCurve(params.ecCurve);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.NO_AUTH_REQUIRED;
-            a.keyParameter.value = KeyParameterValue.boolValue(true);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.ORIGIN;
-            a.keyParameter.value = KeyParameterValue.origin(params.origin);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.OS_VERSION;
-            a.keyParameter.value = KeyParameterValue.integer(params.osVersion);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.OS_PATCHLEVEL;
-            a.keyParameter.value = KeyParameterValue.integer(params.osPatchLevel);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.VENDOR_PATCHLEVEL;
-            a.keyParameter.value = KeyParameterValue.integer(params.vendorPatchLevel);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.BOOT_PATCHLEVEL;
-            a.keyParameter.value = KeyParameterValue.integer(params.bootPatchLevel);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.CREATION_DATETIME;
-            a.keyParameter.value = KeyParameterValue.longInteger(params.creationDateTime);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            a = new Authorization();
-            a.keyParameter = new KeyParameter();
-            a.keyParameter.tag = Tag.USER_ID;
-            a.keyParameter.value = KeyParameterValue.integer(params.userId);
-            a.securityLevel = params.securityLevel;
-            authorizations.add(a);
-
-            metadata.authorizations = authorizations.toArray(new Authorization[0]);
-            metadata.modificationTimeMs = System.currentTimeMillis();
-            response.metadata = metadata;
-            response.iSecurityLevel = level;
-            return response;
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to build key entry response", e);
-            return null;
-        }
     }
 
     private static void dlog(String msg) {

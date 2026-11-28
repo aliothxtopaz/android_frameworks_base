@@ -16,9 +16,12 @@ import android.system.keystore2.KeyEntryResponse;
 import android.system.keystore2.KeyMetadata;
 import android.util.Log;
 
+import com.android.internal.org.bouncycastle.asn1.ASN1EncodableVector;
+import com.android.internal.org.bouncycastle.asn1.ASN1Integer;
 import com.android.internal.org.bouncycastle.asn1.ASN1Primitive;
 import com.android.internal.org.bouncycastle.asn1.ASN1Sequence;
 import com.android.internal.org.bouncycastle.asn1.DERNull;
+import com.android.internal.org.bouncycastle.asn1.DERSequence;
 import com.android.internal.org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import com.android.internal.org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import com.android.internal.org.bouncycastle.asn1.pkcs.RSAPrivateKey;
@@ -26,19 +29,36 @@ import com.android.internal.org.bouncycastle.asn1.sec.ECPrivateKey;
 import com.android.internal.org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import com.android.internal.org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
 import com.android.internal.org.bouncycastle.cert.X509CertificateHolder;
+import com.android.internal.org.bouncycastle.crypto.digests.SHA256Digest;
+import com.android.internal.org.bouncycastle.crypto.params.ECDomainParameters;
+import com.android.internal.org.bouncycastle.crypto.params.ECPrivateKeyParameters;
+import com.android.internal.org.bouncycastle.crypto.params.RSAKeyParameters;
+import com.android.internal.org.bouncycastle.crypto.signers.ECDSASigner;
+import com.android.internal.org.bouncycastle.crypto.signers.RSADigestSigner;
+import com.android.internal.org.bouncycastle.jcajce.provider.asymmetric.ec.BCECPrivateKey;
+import com.android.internal.org.bouncycastle.jcajce.provider.asymmetric.util.ECUtil;
+import com.android.internal.org.bouncycastle.jce.ECNamedCurveTable;
+import com.android.internal.org.bouncycastle.jce.spec.ECNamedCurveParameterSpec;
+import com.android.internal.org.bouncycastle.jce.spec.ECParameterSpec;
 import com.android.internal.org.bouncycastle.operator.ContentSigner;
+import com.android.internal.org.bouncycastle.operator.DefaultSignatureAlgorithmIdentifierFinder;
 import com.android.internal.org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import com.android.internal.util.PropImitationHooks;
 import com.android.internal.util.android.PropsHooksUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+import java.math.BigInteger;
 import java.security.KeyFactory;
+import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.security.interfaces.ECPrivateKey;
+import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPrivateCrtKeySpec;
 import java.util.ArrayList;
@@ -56,12 +76,6 @@ import java.util.concurrent.ConcurrentHashMap;
 public class KeyboxUtils {
 
     private static final String TAG = "KeyboxUtils";
-
-    // Fallback responses are only produced when the real key generation failed.
-    // Keep the map bounded so a long-lived process cannot accumulate aliases forever.
-    private static final int MAX_FALLBACK_RESPONSES = 64;
-    private static final ConcurrentHashMap<Key, KeyEntryResponse> response =
-            new ConcurrentHashMap<>();
 
     // Aliases whose chain is already signed by the active keybox. Checking this
     // avoids re-parsing the certificate chain on every getKeyEntry().
@@ -205,9 +219,6 @@ public class KeyboxUtils {
                 if (provider != sCachedKeyboxProvider) {
                     sKeyboxSlots.clear();
                     sKeyboxSignedAliases.clear();
-                    if (!provider.hasKeybox()) {
-                        response.clear();
-                    }
                     sCachedKeyboxProvider = provider;
                 }
             }
@@ -359,9 +370,119 @@ public class KeyboxUtils {
         return ordered;
     }
 
+    /**
+     * BC-backed signer, ported from Lunaris-AOSP CertificateHacker.createBCSigner().
+     * It signs directly with the keybox key material, so it does not depend on
+     * the platform JCA provider finding the repackaged BC key classes.
+     */
     public static ContentSigner createContentSigner(String algorithm, PrivateKey privateKey)
             throws Exception {
+        AlgorithmIdentifier sigAlgId =
+                new DefaultSignatureAlgorithmIdentifierFinder().find(algorithm);
+
+        if (privateKey instanceof BCECPrivateKey) {
+            BCECPrivateKey bcKey = (BCECPrivateKey) privateKey;
+            ECParameterSpec ecSpec = bcKey.getParameters();
+            if (ecSpec != null) {
+                ECDomainParameters domainParams = new ECDomainParameters(
+                        ecSpec.getCurve(), ecSpec.getG(), ecSpec.getN(), ecSpec.getH());
+                ECPrivateKeyParameters keyParam =
+                        new ECPrivateKeyParameters(bcKey.getD(), domainParams);
+                return new ECContentSigner(sigAlgId, keyParam);
+            }
+            ECNamedCurveParameterSpec namedSpec =
+                    ECNamedCurveTable.getParameterSpec("secp256r1");
+            ECDomainParameters domainParams = new ECDomainParameters(
+                    namedSpec.getCurve(), namedSpec.getG(), namedSpec.getN(), namedSpec.getH());
+            ECPrivateKeyParameters keyParam =
+                    new ECPrivateKeyParameters(bcKey.getD(), domainParams);
+            return new ECContentSigner(sigAlgId, keyParam);
+        } else if (privateKey instanceof ECPrivateKey) {
+            ECPrivateKeyParameters keyParam =
+                    (ECPrivateKeyParameters) ECUtil.generatePrivateKeyParameter(privateKey);
+            return new ECContentSigner(sigAlgId, keyParam);
+        } else if (privateKey instanceof RSAPrivateCrtKey) {
+            RSAPrivateCrtKey rsaKey = (RSAPrivateCrtKey) privateKey;
+            RSAKeyParameters keyParam = new RSAKeyParameters(
+                    true, rsaKey.getModulus(), rsaKey.getPrivateExponent());
+            return new RSAContentSigner(sigAlgId, keyParam);
+        }
+        Log.w(TAG, "Unsupported keybox key type, falling back to JCA: "
+                + privateKey.getClass());
         return new JcaContentSignerBuilder(algorithm).build(privateKey);
+    }
+
+    private static final class ECContentSigner implements ContentSigner {
+        private final AlgorithmIdentifier algId;
+        private final ECPrivateKeyParameters keyParam;
+        private final ByteArrayOutputStream stream = new ByteArrayOutputStream();
+
+        ECContentSigner(AlgorithmIdentifier algId, ECPrivateKeyParameters keyParam) {
+            this.algId = algId;
+            this.keyParam = keyParam;
+        }
+
+        @Override
+        public AlgorithmIdentifier getAlgorithmIdentifier() {
+            return algId;
+        }
+
+        @Override
+        public OutputStream getOutputStream() {
+            return stream;
+        }
+
+        @Override
+        public byte[] getSignature() {
+            try {
+                byte[] data = stream.toByteArray();
+                byte[] hash = MessageDigest.getInstance("SHA-256").digest(data);
+                ECDSASigner signer = new ECDSASigner();
+                signer.init(true, keyParam);
+                BigInteger[] sig = signer.generateSignature(hash);
+
+                ASN1EncodableVector v = new ASN1EncodableVector();
+                v.add(new ASN1Integer(sig[0]));
+                v.add(new ASN1Integer(sig[1]));
+                return new DERSequence(v).getEncoded();
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to generate ECDSA signature", e);
+            }
+        }
+    }
+
+    private static final class RSAContentSigner implements ContentSigner {
+        private final AlgorithmIdentifier algId;
+        private final RSAKeyParameters keyParam;
+        private final ByteArrayOutputStream stream = new ByteArrayOutputStream();
+
+        RSAContentSigner(AlgorithmIdentifier algId, RSAKeyParameters keyParam) {
+            this.algId = algId;
+            this.keyParam = keyParam;
+        }
+
+        @Override
+        public AlgorithmIdentifier getAlgorithmIdentifier() {
+            return algId;
+        }
+
+        @Override
+        public OutputStream getOutputStream() {
+            return stream;
+        }
+
+        @Override
+        public byte[] getSignature() {
+            try {
+                byte[] data = stream.toByteArray();
+                RSADigestSigner signer = new RSADigestSigner(new SHA256Digest());
+                signer.init(true, keyParam);
+                signer.update(data, 0, data.length);
+                return signer.generateSignature();
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to generate RSA signature", e);
+            }
+        }
     }
 
     public static void putCertificateChain(KeyEntryResponse response, Certificate[] chain) throws Exception {
@@ -434,23 +555,9 @@ public class KeyboxUtils {
         return new X509CertificateHolder(keybox.certificates.get(0).getEncoded());
     }
 
-    public static void append(int uid, String a, KeyEntryResponse c) {
-        if (response.size() >= MAX_FALLBACK_RESPONSES) {
-            // Fallback keys are rare; dropping the cache is cheaper than tracking
-            // insertion order and the only cost is redoing the fallback response.
-            response.clear();
-        }
-        response.put(new Key(uid, a), c);
-    }
-
     public static void remove(int uid, String a) {
         Key key = new Key(uid, a);
-        response.remove(key);
         sKeyboxSignedAliases.remove(key);
-    }
-
-    public static KeyEntryResponse retrieve(int uid, String a) {
-        return response.get(new Key(uid, a));
     }
 
     public static boolean isKeyboxSigned(int uid, String alias) {
@@ -480,7 +587,8 @@ public class KeyboxUtils {
     public static boolean shouldSpoofAttestationIds() {
         try {
             return PropsHooksUtils.isSpoofedProcess()
-                    || PropImitationHooks.isSpoofingGms();
+                    || PropImitationHooks.isSpoofingGms()
+                    || KeyboxImitationHooks.isSpoofTargetProcess();
         } catch (Throwable t) {
             return false;
         }

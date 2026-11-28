@@ -53,6 +53,8 @@ import android.telephony.TelephonyManager;
 import android.util.ArraySet;
 import android.util.Log;
 
+import com.android.internal.util.arrow.KeyboxImitationHooks;
+
 import libcore.util.EmptyArray;
 
 import java.math.BigInteger;
@@ -687,8 +689,21 @@ public abstract class AndroidKeyStoreKeyPairGeneratorSpi extends KeyPairGenerato
         try {
             KeyStoreSecurityLevel iSecurityLevel = mKeyStore.getSecurityLevel(securityLevel);
 
-            KeyMetadata metadata = iSecurityLevel.generateKey(descriptor, mAttestKeyDescriptor,
-                    constructKeyGenerationArguments(), flags, additionalEntropy);
+            Collection<KeyParameter> keyGenArgs = constructKeyGenerationArguments();
+
+            // Lunaris-AOSP TrickyStore "GENERATE" mode: for Play Integrity
+            // targets, create + import a software key whose attestation chain is
+            // signed by the keybox. This never asks the TEE to attest
+            // ATTESTATION_ID_* (the -66 CANNOT_ATTEST_IDS path) and still leaves
+            // a key that can sign. Non-targets keep the real TEE key.
+            KeyMetadata metadata = KeyboxImitationHooks.maybeGenerateImportedKey(
+                    iSecurityLevel, descriptor, keyGenArgs, flags,
+                    mSpec.isStrongBoxBacked());
+            final boolean importedSoftwareKey = metadata != null;
+            if (metadata == null) {
+                metadata = iSecurityLevel.generateKey(descriptor, mAttestKeyDescriptor,
+                        keyGenArgs, flags, additionalEntropy);
+            }
 
             AndroidKeyStorePublicKey publicKey =
                     AndroidKeyStoreProvider.makeAndroidKeyStorePublicKeyFromKeyEntryResponse(
@@ -696,7 +711,7 @@ public abstract class AndroidKeyStoreKeyPairGeneratorSpi extends KeyPairGenerato
             GenerateRkpKey keyGen = new GenerateRkpKey(ActivityThread
                     .currentApplication());
             try {
-                if (mSpec.getAttestationChallenge() != null) {
+                if (mSpec.getAttestationChallenge() != null && !importedSoftwareKey) {
                     keyGen.notifyKeyGenerated(securityLevel);
                 }
             } catch (RemoteException e) {

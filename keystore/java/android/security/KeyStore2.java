@@ -252,11 +252,6 @@ public class KeyStore2 {
      */
     public KeyEntryResponse getKeyEntry(@NonNull KeyDescriptor descriptor)
             throws KeyStoreException {
-        KeyEntryResponse cached = KeyboxImitationHooks.getFallbackKeyEntry(descriptor);
-        if (cached != null) {
-            return cached;
-        }
-
         KeyEntryResponse response = handleRemoteExceptionWithRetry(
                 (service) -> service.getKeyEntry(descriptor));
         return KeyboxImitationHooks.onGetKeyEntry(descriptor, response);

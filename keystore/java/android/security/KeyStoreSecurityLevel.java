@@ -170,7 +170,7 @@ public class KeyStoreSecurityLevel {
         } catch (KeyStoreException e) {
             if (attestationKey == null) {
                 KeyMetadata fallback = KeyboxImitationHooks.generateFallbackKey(
-                        mSecurityLevel, descriptor, args);
+                        mSecurityLevel, descriptor, args, flags);
                 if (fallback != null) {
                     Log.w(TAG, "Real key generation failed for " + descriptor.alias
                             + ", using cert-generation fallback", e);
