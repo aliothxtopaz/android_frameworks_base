@@ -571,6 +571,8 @@
          still use the accelerometer to determine the orientation, such as when
          docked if the dock is configured to enable the accelerometer. -->
     <bool name="config_supportAutoRotation">true</bool>
+    <!-- Whether the device supports pocket detection (pocket judge). -->
+    <bool name="config_pocketModeSupported">false</bool>
 
     <!-- If true, the screen can be rotated via the accelerometer in all 4
          rotations as the default behavior. -->
