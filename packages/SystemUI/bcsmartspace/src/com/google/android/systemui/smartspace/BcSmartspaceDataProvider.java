@@ -2,6 +2,7 @@ package com.google.android.systemui.smartspace;
 
 import android.app.smartspace.SmartspaceTarget;
 import android.app.smartspace.SmartspaceTargetEvent;
+import android.content.Context;
 import android.os.Debug;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -18,6 +19,8 @@ public final class BcSmartspaceDataProvider implements BcSmartspaceDataPlugin {
     public static final boolean DEBUG = Log.isLoggable("BcSmartspaceDataPlugin", 3);
     public final HashSet<BcSmartspaceDataPlugin.SmartspaceTargetListener> mSmartspaceTargetListeners = new HashSet<>();
     public final ArrayList<SmartspaceTarget> mSmartspaceTargets = new ArrayList<>();
+    private final ArrayList<SmartspaceTarget> mSessionTargets = new ArrayList<>();
+    private final OmniJawsWeatherSource mWeatherSource;
     public HashSet<View> mViews = new HashSet<>();
     public HashSet<View.OnAttachStateChangeListener> mAttachListeners = new HashSet<>();
     public BcSmartspaceDataPlugin.SmartspaceEventNotifier mEventNotifier = null;
@@ -40,8 +43,20 @@ public final class BcSmartspaceDataProvider implements BcSmartspaceDataPlugin {
         }
     };
 
+    public BcSmartspaceDataProvider() {
+        this(null);
+    }
+
+    public BcSmartspaceDataProvider(Context context) {
+        mWeatherSource = context == null
+                ? null : new OmniJawsWeatherSource(context, this::rebuildTargets);
+    }
+
     public void registerListener(BcSmartspaceDataPlugin.SmartspaceTargetListener listener) {
         this.mSmartspaceTargetListeners.add(listener);
+        if (mWeatherSource != null) {
+            mWeatherSource.refresh();
+        }
         listener.onSmartspaceTargetsUpdated(this.mSmartspaceTargets);
     }
 
@@ -78,11 +93,28 @@ public final class BcSmartspaceDataProvider implements BcSmartspaceDataPlugin {
             Log.d("BcSmartspaceDataPlugin", "    targets.size() = " + targets.size());
             Log.d("BcSmartspaceDataPlugin", "    targets = " + targets);
         }
-        this.mSmartspaceTargets.clear();
+        this.mSessionTargets.clear();
         for (SmartspaceTarget smartspaceTarget : targets) {
             if (smartspaceTarget.getFeatureType() != 15) {
-                this.mSmartspaceTargets.add(smartspaceTarget);
+                this.mSessionTargets.add(smartspaceTarget);
             }
+        }
+        rebuildTargets();
+    }
+
+    private void rebuildTargets() {
+        final SmartspaceTarget weather = mWeatherSource == null
+                ? null : mWeatherSource.getTarget();
+        this.mSmartspaceTargets.clear();
+        for (SmartspaceTarget smartspaceTarget : mSessionTargets) {
+            if (weather != null
+                    && smartspaceTarget.getFeatureType() == SmartspaceTarget.FEATURE_WEATHER) {
+                continue;
+            }
+            this.mSmartspaceTargets.add(smartspaceTarget);
+        }
+        if (weather != null) {
+            this.mSmartspaceTargets.add(weather);
         }
         this.mSmartspaceTargetListeners.forEach(listener -> {
             listener.onSmartspaceTargetsUpdated(this.mSmartspaceTargets);
