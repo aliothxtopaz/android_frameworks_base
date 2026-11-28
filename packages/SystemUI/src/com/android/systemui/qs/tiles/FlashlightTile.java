@@ -127,7 +127,7 @@ public class FlashlightTile extends QSTileImpl<BooleanState> implements
                 + "/" + mFlashlightController.getMaxStrength());
         if (!mState.value) {
             mFlashlightController.setFlashlight(true);
-            mHandler.postDelayed(this::showStrengthDialog, 350);
+            mUiHandler.postDelayed(this::showStrengthDialog, 350);
         } else {
             showStrengthDialog();
         }
