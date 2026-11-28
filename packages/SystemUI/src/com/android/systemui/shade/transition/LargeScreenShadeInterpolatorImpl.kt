@@ -48,7 +48,7 @@ internal constructor(
     }
 
     private fun updateResources() {
-        inSplitShade = LargeScreenUtils.shouldUseSplitNotificationShade(context.resources)
+        inSplitShade = LargeScreenUtils.shouldUseSplitNotificationShade(context)
     }
 
     private val impl: LargeScreenShadeInterpolator

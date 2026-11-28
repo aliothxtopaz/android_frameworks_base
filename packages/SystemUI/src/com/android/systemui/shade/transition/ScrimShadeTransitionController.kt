@@ -16,8 +16,8 @@
 
 package com.android.systemui.shade.transition
 
+import android.content.Context
 import android.content.res.Configuration
-import android.content.res.Resources
 import android.util.MathUtils.constrain
 import com.android.systemui.R
 import com.android.systemui.dagger.SysUISingleton
@@ -45,7 +45,7 @@ constructor(
     configurationController: ConfigurationController,
     dumpManager: DumpManager,
     private val scrimController: ScrimController,
-    @Main private val resources: Resources,
+    @Main private val context: Context,
     private val statusBarStateController: SysuiStatusBarStateController,
     private val headsUpManager: HeadsUpManager,
     private val featureFlags: FeatureFlags,
@@ -70,9 +70,10 @@ constructor(
     }
 
     private fun updateResources() {
-        inSplitShade = LargeScreenUtils.shouldUseSplitNotificationShade(resources)
+        inSplitShade = LargeScreenUtils.shouldUseSplitNotificationShade(context)
         splitShadeScrimTransitionDistance =
-            resources.getDimensionPixelSize(R.dimen.split_shade_scrim_transition_distance)
+            context.resources.getDimensionPixelSize(
+                    R.dimen.split_shade_scrim_transition_distance)
     }
 
     fun onPanelStateChanged(@PanelState state: Int) {

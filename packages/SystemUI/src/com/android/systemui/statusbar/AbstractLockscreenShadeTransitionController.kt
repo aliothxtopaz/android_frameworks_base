@@ -44,7 +44,7 @@ abstract class AbstractLockscreenShadeTransitionController(
     }
 
     private fun updateResourcesInternal() {
-        useSplitShade = LargeScreenUtils.shouldUseSplitNotificationShade(context.resources)
+        useSplitShade = LargeScreenUtils.shouldUseSplitNotificationShade(context)
         updateResources()
     }
 

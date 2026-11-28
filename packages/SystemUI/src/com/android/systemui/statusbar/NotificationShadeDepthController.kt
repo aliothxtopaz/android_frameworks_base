@@ -324,7 +324,7 @@ class NotificationShadeDepthController @Inject constructor(
     }
 
     private fun updateResources() {
-        inSplitShade = LargeScreenUtils.shouldUseSplitNotificationShade(context.resources)
+        inSplitShade = LargeScreenUtils.shouldUseSplitNotificationShade(context)
     }
 
     fun addListener(listener: DepthListener) {

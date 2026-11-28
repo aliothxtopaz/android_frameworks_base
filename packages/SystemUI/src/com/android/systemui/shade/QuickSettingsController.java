@@ -316,7 +316,7 @@ public class QuickSettingsController {
         mQsFrame = mPanelView.findViewById(R.id.qs_frame);
         mKeyguardStatusBar = mPanelView.findViewById(R.id.keyguard_header);
         mResources = mPanelView.getResources();
-        mSplitShadeEnabled = LargeScreenUtils.shouldUseSplitNotificationShade(mResources);
+        mSplitShadeEnabled = LargeScreenUtils.shouldUseSplitNotificationShade(mPanelView.getContext());
         mQsFrameTranslateController = qsFrameTranslateController;
         mShadeTransitionController = shadeTransitionController;
         mPulseExpansionHandler = pulseExpansionHandler;
@@ -398,7 +398,7 @@ public class QuickSettingsController {
     }
 
     void updateResources() {
-        mSplitShadeEnabled = LargeScreenUtils.shouldUseSplitNotificationShade(mResources);
+        mSplitShadeEnabled = LargeScreenUtils.shouldUseSplitNotificationShade(mPanelView.getContext());
         if (mQs != null) {
             mQs.setInSplitShade(mSplitShadeEnabled);
         }

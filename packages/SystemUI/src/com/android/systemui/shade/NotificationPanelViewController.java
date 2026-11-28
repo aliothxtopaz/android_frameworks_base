@@ -318,6 +318,7 @@ public final class NotificationPanelViewController implements Dumpable {
             new ShadeHeadsUpChangedListener();
     private final ConfigurationListener mConfigurationListener = new ConfigurationListener();
     private final SettingsChangeObserver mSettingsChangeObserver;
+    private final ContentObserver mSplitShadeObserver;
     private final StatusBarStateListener mStatusBarStateListener = new StatusBarStateListener();
     private final NotificationPanelView mView;
     private final VibratorHelper mVibratorHelper;
@@ -866,8 +867,18 @@ public final class NotificationPanelViewController implements Dumpable {
         mKeyguardUserSwitcherComponentFactory = keyguardUserSwitcherComponentFactory;
         mFragmentService = fragmentService;
         mSettingsChangeObserver = new SettingsChangeObserver(handler);
+        mSplitShadeObserver = new ContentObserver(handler) {
+            @Override
+            public void onChange(boolean selfChange) {
+                // Re-run the configuration listeners and the view hierarchy so every split
+                // shade consumer picks up the new value, the same way a rotation does.
+                mConfigurationController.onConfigurationChanged(
+                        mContext.getResources().getConfiguration());
+                mView.dispatchConfigurationChanged(mContext.getResources().getConfiguration());
+            }
+        };
         mSplitShadeEnabled =
-                LargeScreenUtils.shouldUseSplitNotificationShade(mResources);
+                LargeScreenUtils.shouldUseSplitNotificationShade(mContext);
         mView.setWillNotDraw(!DEBUG_DRAWABLE);
         mShadeHeaderController = shadeHeaderController;
         mLayoutInflater = layoutInflater;
@@ -1258,7 +1269,7 @@ public final class NotificationPanelViewController implements Dumpable {
 
     public void updateResources() {
         final boolean newSplitShadeEnabled =
-                LargeScreenUtils.shouldUseSplitNotificationShade(mResources);
+                LargeScreenUtils.shouldUseSplitNotificationShade(mContext);
         final boolean splitShadeChanged = mSplitShadeEnabled != newSplitShadeEnabled;
         mSplitShadeEnabled = newSplitShadeEnabled;
         mQsController.updateResources();
@@ -3487,6 +3498,11 @@ public final class NotificationPanelViewController implements Dumpable {
                 /* notifyForDescendants */ false,
                 mSettingsChangeObserver
         );
+        mContentResolver.registerContentObserver(
+                Settings.System.getUriFor(Settings.System.QS_SPLIT_SHADE),
+                /* notifyForDescendants */ false,
+                mSplitShadeObserver
+        );
     }
 
     public void setBlockedGesturalNavigation(boolean blocked) {
@@ -4570,6 +4586,7 @@ public final class NotificationPanelViewController implements Dumpable {
         @Override
         public void onViewDetachedFromWindow(View v) {
             mContentResolver.unregisterContentObserver(mSettingsChangeObserver);
+            mContentResolver.unregisterContentObserver(mSplitShadeObserver);
             mContentResolver.unregisterContentObserver(mHapticQsPulldownObserver);
             mContentResolver.unregisterContentObserver(mDoubleTapSleepObserver);
             mContentResolver.unregisterContentObserver(mDoubleTapSleepLockscreenObserver);
