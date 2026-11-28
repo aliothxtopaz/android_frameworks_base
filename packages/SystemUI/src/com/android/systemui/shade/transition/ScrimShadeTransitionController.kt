@@ -21,7 +21,6 @@ import android.content.res.Configuration
 import android.util.MathUtils.constrain
 import com.android.systemui.R
 import com.android.systemui.dagger.SysUISingleton
-import com.android.systemui.dagger.qualifiers.Main
 import com.android.systemui.dump.DumpManager
 import com.android.systemui.flags.FeatureFlags
 import com.android.systemui.flags.Flags
@@ -45,7 +44,7 @@ constructor(
     configurationController: ConfigurationController,
     dumpManager: DumpManager,
     private val scrimController: ScrimController,
-    @Main private val context: Context,
+    private val context: Context,
     private val statusBarStateController: SysuiStatusBarStateController,
     private val headsUpManager: HeadsUpManager,
     private val featureFlags: FeatureFlags,
