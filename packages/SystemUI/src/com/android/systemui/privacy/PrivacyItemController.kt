@@ -16,6 +16,12 @@
 
 package com.android.systemui.privacy
 
+import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.os.UserHandle
+import android.provider.Settings
 import com.android.internal.annotations.VisibleForTesting
 import com.android.systemui.Dumpable
 import com.android.systemui.appops.AppOpsController
@@ -35,6 +41,7 @@ import javax.inject.Inject
 
 @SysUISingleton
 class PrivacyItemController @Inject constructor(
+    private val context: Context,
     @Main uiExecutor: DelayableExecutor,
     @Background private val bgExecutor: DelayableExecutor,
     private val privacyConfig: PrivacyConfig,
@@ -100,6 +107,17 @@ class PrivacyItemController @Inject constructor(
     init {
         dumpManager.registerDumpable(TAG, this)
         privacyConfig.addCallback(optionsCallback)
+        context.contentResolver.registerContentObserver(
+                Settings.System.getUriFor(Settings.System.HIDE_SCREEN_CAPTURE_STATUS),
+                false,
+                object : ContentObserver(Handler(Looper.getMainLooper())) {
+                    override fun onChange(selfChange: Boolean) = update()
+                })
+    }
+
+    private fun hideScreenCapture(): Boolean {
+        return Settings.System.getIntForUser(context.contentResolver,
+                Settings.System.HIDE_SCREEN_CAPTURE_STATUS, 0, UserHandle.USER_CURRENT) != 0
     }
 
     private fun update() {
@@ -168,7 +186,12 @@ class PrivacyItemController @Inject constructor(
             return
         }
         val list = privacyItemMonitors.flatMap { it.getActivePrivacyItems() }.distinct()
-        privacyList = processNewList(list)
+        val visible = if (hideScreenCapture()) {
+            list.filter { it.privacyType != PrivacyType.TYPE_MEDIA_PROJECTION }
+        } else {
+            list
+        }
+        privacyList = processNewList(visible)
     }
 
     /**

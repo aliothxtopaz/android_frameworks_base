@@ -32,10 +32,13 @@ import android.content.res.Resources;
 import android.media.AudioManager;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiManager;
+import android.database.ContentObserver;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.RemoteException;
+import android.os.UserHandle;
 import android.os.UserManager;
+import android.provider.Settings;
 import android.provider.Settings.Global;
 import android.service.notification.ZenModeConfig;
 import android.telecom.TelecomManager;
@@ -129,6 +132,7 @@ public class PhoneStatusBarPolicy
     private final TelecomManager mTelecomManager;
 
     private final Handler mHandler;
+    private final Context mContext;
     private final CastController mCast;
     private final HotspotController mHotspot;
     private final NextAlarmController mNextAlarmController;
@@ -184,12 +188,24 @@ public class PhoneStatusBarPolicy
             @Main SharedPreferences sharedPreferences, DateFormatUtil dateFormatUtil,
             RingerModeTracker ringerModeTracker,
             PrivacyItemController privacyItemController,
-            PrivacyLogger privacyLogger) {
+            PrivacyLogger privacyLogger, Context context) {
         mIconController = iconController;
         mCommandQueue = commandQueue;
         mBroadcastDispatcher = broadcastDispatcher;
         mHandler = new Handler(looper);
+        mContext = context;
         mResources = resources;
+        mContext.getContentResolver().registerContentObserver(
+                Settings.System.getUriFor(Settings.System.HIDE_SCREEN_CAPTURE_STATUS),
+                false, new ContentObserver(mHandler) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        if (shouldHideScreenCapture()) {
+                            mIconController.setIconVisibility(mSlotScreenRecord, false);
+                            mIconController.setIconVisibility(mSlotCast, false);
+                        }
+                    }
+                });
         mCast = castController;
         mHotspot = hotspotController;
         mBluetooth = bluetoothController;
@@ -503,7 +519,8 @@ public class PhoneStatusBarPolicy
         }
         if (DEBUG) Log.v(TAG, "updateCast: isCasting: " + isCasting);
         mHandler.removeCallbacks(mRemoveCastIconRunnable);
-        if (isCasting && !mRecordingController.isRecording()) { // screen record has its own icon
+        if (isCasting && !mRecordingController.isRecording()
+                && !shouldHideScreenCapture()) { // screen record has its own icon
             mIconController.setIcon(mSlotCast, R.drawable.stat_sys_cast,
                     mResources.getString(R.string.accessibility_casting));
             mIconController.setIconVisibility(mSlotCast, true);
@@ -754,8 +771,14 @@ public class PhoneStatusBarPolicy
     };
 
     // Screen Recording
+    private boolean shouldHideScreenCapture() {
+        return Settings.System.getIntForUser(mContext.getContentResolver(),
+                Settings.System.HIDE_SCREEN_CAPTURE_STATUS, 0, UserHandle.USER_CURRENT) != 0;
+    }
+
     @Override
     public void onCountdown(long millisUntilFinished) {
+        if (shouldHideScreenCapture()) return;
         if (DEBUG) Log.d(TAG, "screenrecord: countdown " + millisUntilFinished);
         int countdown = (int) Math.floorDiv(millisUntilFinished + 500, 1000);
         int resourceId = R.drawable.stat_sys_screen_record;
@@ -789,6 +812,7 @@ public class PhoneStatusBarPolicy
 
     @Override
     public void onRecordingStart() {
+        if (shouldHideScreenCapture()) return;
         if (DEBUG) Log.d(TAG, "screenrecord: showing icon");
         mIconController.setIcon(mSlotScreenRecord,
                 R.drawable.stat_sys_screen_record,
