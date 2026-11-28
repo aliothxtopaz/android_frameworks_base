@@ -32,29 +32,22 @@ import static java.lang.annotation.RetentionPolicy.SOURCE;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
-import android.app.ActivityManager;
 import android.app.INotificationManager;
-import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.content.res.TypedArray;
-import android.database.ContentObserver;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.Looper;
 import android.os.RemoteException;
 import android.os.UserHandle;
-import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
 import android.text.TextUtils;
 import android.transition.ChangeBounds;
@@ -79,7 +72,6 @@ import com.android.systemui.shade.ShadeController;
 import com.android.systemui.statusbar.notification.NotificationChannelHelper;
 import com.android.systemui.statusbar.notification.collection.NotificationEntry;
 import com.android.systemui.statusbar.notification.stack.StackStateAnimator;
-import com.android.systemui.statusbar.phone.SystemUIDialog;
 import com.android.systemui.wmshell.BubblesManager;
 
 import java.lang.annotation.Retention;
@@ -106,7 +98,6 @@ public class NotificationConversationInfo extends LinearLayout implements
     private String mAppName;
     private int mAppUid;
     private String mDelegatePkg;
-    private ContentObserver mForceStopSettingsObserver;
     private NotificationChannel mNotificationChannel;
     private ShortcutInfo mShortcutInfo;
     private NotificationEntry mEntry;
@@ -290,67 +281,8 @@ public class NotificationConversationInfo extends LinearLayout implements
         settingsButton.setOnClickListener(getSettingsOnClickListener());
         settingsButton.setVisibility(settingsButton.hasOnClickListeners() ? VISIBLE : GONE);
 
-        bindForceStopButton();
-
         updateToggleActions(mSelectedAction == -1 ? getPriority() : mSelectedAction,
                 false);
-    }
-
-    /** Add the optional force stop button next to the settings shortcut. */
-    private void bindForceStopButton() {
-        final View killButton = findViewById(R.id.force_stop);
-        if (killButton == null) return;
-
-        killButton.setOnClickListener(v -> {
-            final KeyguardManager keyguardManager =
-                    mContext.getSystemService(KeyguardManager.class);
-            if (keyguardManager != null && keyguardManager.inKeyguardRestrictedInputMode()) {
-                return;
-            }
-            final SystemUIDialog dialog = new SystemUIDialog(mContext);
-            dialog.setTitle(mContext.getText(R.string.force_stop_dlg_title));
-            dialog.setMessage(mContext.getText(R.string.force_stop_dlg_text));
-            dialog.setPositiveButton(android.R.string.ok, (d, which) -> {
-                final ActivityManager am = mContext.getSystemService(ActivityManager.class);
-                if (am != null) {
-                    am.forceStopPackageAsUser(mPackageName,
-                            mSbn.getUser().getIdentifier());
-                }
-            });
-            dialog.setNegativeButton(android.R.string.cancel, null);
-            dialog.show();
-        });
-        updateForceStopButton(killButton);
-
-        if (mForceStopSettingsObserver != null) {
-            mContext.getContentResolver().unregisterContentObserver(mForceStopSettingsObserver);
-        }
-        mForceStopSettingsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
-            @Override
-            public void onChange(boolean selfChange) {
-                updateForceStopButton(findViewById(R.id.force_stop));
-            }
-        };
-        mContext.getContentResolver().registerContentObserver(
-                Settings.System.getUriFor(Settings.System.NOTIFICATION_GUTS_KILL_APP_BUTTON),
-                false, mForceStopSettingsObserver);
-    }
-
-    private void updateForceStopButton(View killButton) {
-        if (killButton == null) return;
-        final boolean enabled = Settings.System.getIntForUser(mContext.getContentResolver(),
-                Settings.System.NOTIFICATION_GUTS_KILL_APP_BUTTON, 0,
-                UserHandle.USER_CURRENT) != 0;
-        killButton.setVisibility(enabled
-                && !NotificationInfo.isProtectedPackage(mPm, mPackageName)
-                ? View.VISIBLE : View.GONE);
-    }
-
-    private void unbindForceStopSettingsObserver() {
-        if (mForceStopSettingsObserver != null) {
-            mContext.getContentResolver().unregisterContentObserver(mForceStopSettingsObserver);
-            mForceStopSettingsObserver = null;
-        }
     }
 
     private void bindHeader() {
@@ -482,15 +414,7 @@ public class NotificationConversationInfo extends LinearLayout implements
     }
 
     @Override
-    public void onFinishedClosing() {
-        unbindForceStopSettingsObserver();
-    }
-
-    @Override
-    protected void onDetachedFromWindow() {
-        unbindForceStopSettingsObserver();
-        super.onDetachedFromWindow();
-    }
+    public void onFinishedClosing() { }
 
     @Override
     public boolean needsFalsingProtection() {
@@ -646,7 +570,6 @@ public class NotificationConversationInfo extends LinearLayout implements
 
     @Override
     public boolean handleCloseControls(boolean save, boolean force) {
-        unbindForceStopSettingsObserver();
         if (save && mSelectedAction > -1) {
             updateChannel();
         }

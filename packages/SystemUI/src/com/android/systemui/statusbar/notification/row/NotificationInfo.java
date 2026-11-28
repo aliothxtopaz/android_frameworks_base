@@ -26,30 +26,21 @@ import static java.lang.annotation.RetentionPolicy.SOURCE;
 
 import android.annotation.IntDef;
 import android.annotation.Nullable;
-import android.app.ActivityManager;
 import android.app.INotificationManager;
-import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
-import android.database.ContentObserver;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.content.pm.Signature;
-import android.content.pm.SigningInfo;
 import android.graphics.drawable.Drawable;
 import android.metrics.LogMaker;
 import android.os.Handler;
-import android.os.Looper;
 import android.os.RemoteException;
-import android.os.UserHandle;
-import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
 import android.text.Html;
 import android.text.TextUtils;
@@ -73,7 +64,6 @@ import com.android.systemui.Dependency;
 import com.android.systemui.R;
 import com.android.systemui.statusbar.notification.AssistantFeedbackController;
 import com.android.systemui.statusbar.notification.collection.NotificationEntry;
-import com.android.systemui.statusbar.phone.SystemUIDialog;
 
 import java.lang.annotation.Retention;
 import java.util.List;
@@ -142,7 +132,6 @@ public class NotificationInfo extends LinearLayout implements NotificationGuts.G
     private NotificationGuts mGutsContainer;
     private Drawable mPkgIcon;
     private UiEventLogger mUiEventLogger;
-    private ContentObserver mForceStopSettingsObserver;
 
     @VisibleForTesting
     boolean mSkipPost = false;
@@ -368,98 +357,6 @@ public class NotificationInfo extends LinearLayout implements NotificationGuts.G
         settingsButton.setOnClickListener(getSettingsOnClickListener());
         settingsButton.setVisibility(settingsButton.hasOnClickListeners() ? VISIBLE : GONE);
 
-        bindForceStopButton();
-    }
-
-    /** Add the optional force stop button next to the settings shortcut. */
-    private void bindForceStopButton() {
-        final View killButton = findViewById(R.id.force_stop);
-        if (killButton == null) return;
-
-        killButton.setOnClickListener(v -> {
-            final KeyguardManager keyguardManager =
-                    mContext.getSystemService(KeyguardManager.class);
-            if (keyguardManager != null && keyguardManager.inKeyguardRestrictedInputMode()) {
-                return;
-            }
-            final SystemUIDialog dialog = new SystemUIDialog(mContext);
-            dialog.setTitle(mContext.getText(R.string.force_stop_dlg_title));
-            dialog.setMessage(mContext.getText(R.string.force_stop_dlg_text));
-            dialog.setPositiveButton(android.R.string.ok, (d, which) -> {
-                final ActivityManager am = mContext.getSystemService(ActivityManager.class);
-                if (am != null) {
-                    am.forceStopPackageAsUser(mPackageName,
-                            mSbn.getUser().getIdentifier());
-                }
-            });
-            dialog.setNegativeButton(android.R.string.cancel, null);
-            dialog.show();
-        });
-        updateForceStopButton(killButton);
-
-        if (mForceStopSettingsObserver != null) {
-            mContext.getContentResolver().unregisterContentObserver(mForceStopSettingsObserver);
-        }
-        mForceStopSettingsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
-            @Override
-            public void onChange(boolean selfChange) {
-                updateForceStopButton(findViewById(R.id.force_stop));
-            }
-        };
-        mContext.getContentResolver().registerContentObserver(
-                Settings.System.getUriFor(Settings.System.NOTIFICATION_GUTS_KILL_APP_BUTTON),
-                false, mForceStopSettingsObserver);
-    }
-
-    private void updateForceStopButton(View killButton) {
-        if (killButton == null) return;
-        final boolean enabled = Settings.System.getIntForUser(mContext.getContentResolver(),
-                Settings.System.NOTIFICATION_GUTS_KILL_APP_BUTTON, 0,
-                UserHandle.USER_CURRENT) != 0;
-        killButton.setVisibility(enabled && !isSystemPackage(mPackageName)
-                ? View.VISIBLE : View.GONE);
-    }
-
-    private void unbindForceStopSettingsObserver() {
-        if (mForceStopSettingsObserver != null) {
-            mContext.getContentResolver().unregisterContentObserver(mForceStopSettingsObserver);
-            mForceStopSettingsObserver = null;
-        }
-    }
-
-    /** System (platform-signed or persistent) packages must never be force stopped here. */
-    private boolean isSystemPackage(String packageName) {
-        return isProtectedPackage(mPm, packageName);
-    }
-
-    static boolean isProtectedPackage(PackageManager pm, String packageName) {
-        try {
-            final ApplicationInfo appInfo = pm.getApplicationInfo(packageName, 0);
-            if ((appInfo.flags & (ApplicationInfo.FLAG_SYSTEM
-                    | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
-                    | ApplicationInfo.FLAG_PERSISTENT)) != 0) {
-                return true;
-            }
-            final SigningInfo packageSigning = pm.getPackageInfo(packageName,
-                    PackageManager.GET_SIGNING_CERTIFICATES).signingInfo;
-            final SigningInfo platformSigning = pm.getPackageInfo("android",
-                    PackageManager.GET_SIGNING_CERTIFICATES).signingInfo;
-            if (packageSigning == null || platformSigning == null) {
-                return true;
-            }
-            final Signature[] packageSigs = packageSigning.getApkContentsSigners();
-            final Signature[] platformSigs = platformSigning.getApkContentsSigners();
-            for (Signature packageSig : packageSigs) {
-                for (Signature platformSig : platformSigs) {
-                    if (packageSig.equals(platformSig)) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
-        }
     }
 
     private OnClickListener getSettingsOnClickListener() {
@@ -647,7 +544,6 @@ public class NotificationInfo extends LinearLayout implements NotificationGuts.G
 
     @Override
     public void onFinishedClosing() {
-        unbindForceStopSettingsObserver();
         bindInlineControls();
 
         logUiEvent(NotificationControlsEvent.NOTIFICATION_CONTROLS_CLOSE);
@@ -702,12 +598,6 @@ public class NotificationInfo extends LinearLayout implements NotificationGuts.G
     }
 
     @Override
-    protected void onDetachedFromWindow() {
-        unbindForceStopSettingsObserver();
-        super.onDetachedFromWindow();
-    }
-
-    @Override
     public boolean willBeRemoved() {
         return false;
     }
@@ -724,7 +614,6 @@ public class NotificationInfo extends LinearLayout implements NotificationGuts.G
 
     @Override
     public boolean handleCloseControls(boolean save, boolean force) {
-        unbindForceStopSettingsObserver();
         if (mPresentingChannelEditorDialog && mChannelEditorDialogController != null) {
             mPresentingChannelEditorDialog = false;
             // No need for the finish listener because we're closing

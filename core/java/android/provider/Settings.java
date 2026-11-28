@@ -5794,19 +5794,6 @@ public final class Settings {
                 "notification_sound_vib_screen_on";
 
         /**
-         * Show a force stop button in the notification guts
-         * @hide
-         */
-        public static final String NOTIFICATION_GUTS_KILL_APP_BUTTON =
-                "notification_guts_kill_app_button";
-
-        /**
-         * Show the volume panel on the left side of the screen
-         * @hide
-         */
-        public static final String VOLUME_PANEL_ON_LEFT = "volume_panel_on_left";
-
-        /**
          * Vibrate briefly when the notification shade / Quick Settings is pulled down
          * @hide
          */
