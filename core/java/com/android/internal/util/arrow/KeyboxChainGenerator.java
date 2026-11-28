@@ -57,6 +57,7 @@ import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.Security;
 import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.RSAKeyGenParameterSpec;
 import java.util.Arrays;
@@ -67,6 +68,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 
 import javax.security.auth.x500.X500Principal;
 
@@ -84,18 +86,54 @@ public final class KeyboxChainGenerator {
     private static final int ATTESTATION_PACKAGE_INFO_VERSION_INDEX = 1;
 
     public static List<Certificate> generateCertChain(int uid, KeyDescriptor descriptor, KeyGenParameters params) {
+        KeyPair kp = generateSoftwareKeyPair(params);
+        if (kp == null) {
+            return null;
+        }
+        return generateCertChain(uid, descriptor, params, kp,
+                android.hardware.security.keymint.SecurityLevel.TRUSTED_ENVIRONMENT);
+    }
+
+    /**
+     * Software key pair used when the TEE cannot produce an attestable key.
+     * Ported from Lunaris-AOSP CertificateGenerator.generateKeyPair().
+     */
+    public static KeyPair generateSoftwareKeyPair(KeyGenParameters params) {
+        try {
+            KeyPairGenerator kpg;
+            if (Objects.equals(params.algorithm, Algorithm.EC)) {
+                kpg = KeyPairGenerator.getInstance("EC");
+                kpg.initialize(new ECGenParameterSpec(params.ecCurveName));
+            } else if (Objects.equals(params.algorithm, Algorithm.RSA)) {
+                kpg = KeyPairGenerator.getInstance("RSA");
+                kpg.initialize(new RSAKeyGenParameterSpec(params.keySize,
+                        params.rsaPublicExponent != null
+                                ? params.rsaPublicExponent : RSAKeyGenParameterSpec.F4));
+            } else {
+                Log.e(TAG, "Unsupported algorithm: " + params.algorithm);
+                return null;
+            }
+            return kpg.generateKeyPair();
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to generate software key pair", e);
+            return null;
+        }
+    }
+
+    public static List<Certificate> generateCertChain(int uid, KeyDescriptor descriptor,
+            KeyGenParameters params, KeyPair kp, int securityLevel) {
         dlog("Requested KeyPair with alias: " + descriptor.alias);
         int size = params.keySize;
-        KeyPair kp;
         try {
-            if (Objects.equals(params.algorithm, Algorithm.EC)) {
-                dlog("Generating EC keypair of size " + size);
-                kp = buildECKeyPair(params);
-            } else if (Objects.equals(params.algorithm, Algorithm.RSA)) {
-                dlog("Generating RSA keypair of size " + size);
-                kp = buildRSAKeyPair(params);
-            } else {
-                dlog("Unsupported algorithm");
+            if (kp == null) {
+                dlog("No key pair");
+                return null;
+            }
+            // Real KeyMint rejects >128-byte challenges; don't generate a
+            // certificate for a request the TEE would have refused.
+            if (params.attestationChallenge == null
+                    || params.attestationChallenge.length > 128) {
+                Log.e(TAG, "Missing or oversized attestation challenge");
                 return null;
             }
 
@@ -109,15 +147,22 @@ public final class KeyboxChainGenerator {
             }
             X509CertificateHolder issuer = new X509CertificateHolder(
                     keybox.certificates.get(0).getEncoded());
+            X509Certificate issuerCert = (X509Certificate) keybox.certificates.get(0);
+            Date notBefore = params.certificateNotBefore != null
+                    ? params.certificateNotBefore : new Date();
+            Date notAfter = params.certificateNotAfter != null
+                    ? params.certificateNotAfter : issuerCert.getNotAfter();
+            X500Name subject = params.certificateSubject != null
+                    ? params.certificateSubject
+                    : new X500Name("CN=Android Keystore Key");
             X509v3CertificateBuilder certBuilder = new X509v3CertificateBuilder(
                     issuer.getSubject(),
-                    params.certificateSerial,
-                    new Time(params.certificateNotBefore),
-                    new Time(params.certificateNotAfter),
-                    params.certificateSubject,
-                    SubjectPublicKeyInfo.getInstance(
-                            ASN1Sequence.getInstance(kp.getPublic().getEncoded())
-                    )
+                    params.certificateSerial != null
+                            ? params.certificateSerial : BigInteger.ONE,
+                    new Time(notBefore),
+                    new Time(notAfter),
+                    subject,
+                    SubjectPublicKeyInfo.getInstance(kp.getPublic().getEncoded())
             );
 
             int keyUsageBits = keyUsageFromPurposes(params.purpose);
@@ -125,13 +170,19 @@ public final class KeyboxChainGenerator {
                 certBuilder.addExtension(Extension.keyUsage, true,
                         new KeyUsage(keyUsageBits));
             }
-            certBuilder.addExtension(createExtension(params, uid));
+            Extension attestation = createExtension(params, uid, securityLevel);
+            if (attestation == null) {
+                Log.e(TAG, "Failed to build attestation extension");
+                return null;
+            }
+            certBuilder.addExtension(attestation);
 
             ContentSigner contentSigner = "EC".equalsIgnoreCase(keybox.privateKey.getAlgorithm())
                     ? new JcaContentSignerBuilder("SHA256withECDSA").build(keybox.privateKey)
                     : new JcaContentSignerBuilder("SHA256withRSA").build(keybox.privateKey);
             X509CertificateHolder certHolder = certBuilder.build(contentSigner);
             Certificate leaf = KeyboxUtils.getCertificateFromHolder(certHolder);
+            ((X509Certificate) leaf).verify(issuerCert.getPublicKey());
             List<Certificate> chain = new ArrayList<>(keybox.certificates);
             chain.add(0, leaf);
             dlog("Successfully generated X500 Cert for alias: " + descriptor.alias);
@@ -166,7 +217,7 @@ public final class KeyboxChainGenerator {
         return bits;
     }
 
-    private static Extension createExtension(KeyGenParameters params, int uid) {
+    private static Extension createExtension(KeyGenParameters params, int uid, int securityLevel) {
         try {
             Context context = ActivityThread.currentApplication();
             if (context == null) {
@@ -186,104 +237,112 @@ public final class KeyboxChainGenerator {
 
             ASN1Sequence rootOfTrustSeq = new DERSequence(rootOfTrustEncodables);
 
-            var Apurpose = new DERSet(fromIntList(params.purpose));
-            var Aalgorithm = new ASN1Integer(params.algorithm);
-            var AkeySize = new ASN1Integer(params.keySize);
-            var Adigest = new DERSet(fromIntList(params.digest));
-            var AecCurve = new ASN1Integer(params.ecCurve);
-            var AnoAuthRequired = DERNull.INSTANCE;
-            var Aorigin = new ASN1Integer(0);
+            // AuthorizationList entries are emitted in ascending tag order, as
+            // KeyMint does. Ported from Lunaris-AOSP CertificateGenerator.
+            TreeMap<Integer, ASN1Encodable> tee = new TreeMap<>();
+            if (!params.purpose.isEmpty()) {
+                tee.put(tagNo(Tag.PURPOSE), new DERSet(fromIntList(params.purpose)));
+            }
+            tee.put(tagNo(Tag.ALGORITHM), new ASN1Integer(params.algorithm));
+            tee.put(tagNo(Tag.KEY_SIZE), new ASN1Integer(params.keySize));
+            if (!params.digest.isEmpty()) {
+                tee.put(tagNo(Tag.DIGEST), new DERSet(fromIntList(params.digest)));
+            }
+            if (!params.padding.isEmpty()) {
+                tee.put(tagNo(Tag.PADDING), new DERSet(fromIntList(params.padding)));
+            }
+            if (Objects.equals(params.algorithm, Algorithm.EC)) {
+                tee.put(tagNo(Tag.EC_CURVE), new ASN1Integer(params.ecCurve));
+            } else if (Objects.equals(params.algorithm, Algorithm.RSA)) {
+                tee.put(tagNo(Tag.RSA_PUBLIC_EXPONENT), new ASN1Integer(
+                        params.rsaPublicExponent != null
+                                ? params.rsaPublicExponent : RSAKeyGenParameterSpec.F4));
+                if (!params.rsaOaepMgfDigest.isEmpty()) {
+                    tee.put(tagNo(Tag.RSA_OAEP_MGF_DIGEST),
+                            new DERSet(fromIntList(params.rsaOaepMgfDigest)));
+                }
+            }
+            tee.put(tagNo(Tag.NO_AUTH_REQUIRED), DERNull.INSTANCE);
+            tee.put(tagNo(Tag.ORIGIN), new ASN1Integer(KeyOrigin.GENERATED));
+            tee.put(tagNo(Tag.ROOT_OF_TRUST), rootOfTrustSeq);
+            tee.put(tagNo(Tag.OS_VERSION), new ASN1Integer(KeyboxAttestationUtils.getOsVersion()));
+            tee.put(tagNo(Tag.OS_PATCHLEVEL),
+                    new ASN1Integer(KeyboxAttestationUtils.getPatchLevel(false)));
+            tee.put(tagNo(Tag.VENDOR_PATCHLEVEL),
+                    new ASN1Integer(KeyboxAttestationUtils.getVendorPatchLevel(true)));
+            tee.put(tagNo(Tag.BOOT_PATCHLEVEL),
+                    new ASN1Integer(KeyboxAttestationUtils.getBootPatchLevel(true)));
 
-            // To be loaded
-            var AosVersion = new ASN1Integer(getOsVersion());
-            var AosPatchLevel = new ASN1Integer(getPatchLevel());
-            var AbootPatchlevel = new ASN1Integer(getPatchLevelLong());
-            var AvendorPatchLevel = new ASN1Integer(getPatchLevelLong());
-
-            var purpose = new DERTaggedObject(true, 1, Apurpose);
-            var algorithm = new DERTaggedObject(true, 2, Aalgorithm);
-            var keySize = new DERTaggedObject(true, 3, AkeySize);
-            var digest = new DERTaggedObject(true, 5, Adigest);
-            var ecCurve = new DERTaggedObject(true, 10, AecCurve);
-            var noAuthRequired = new DERTaggedObject(true, 503, AnoAuthRequired);
-            var origin = new DERTaggedObject(true, 702, Aorigin);
-            var rootOfTrust = new DERTaggedObject(true, 704, rootOfTrustSeq);
-            var osVersion = new DERTaggedObject(true, 705, AosVersion);
-            var osPatchLevel = new DERTaggedObject(true, 706, AosPatchLevel);
-            var vendorPatchLevel = new DERTaggedObject(true, 718, AvendorPatchLevel);
-            var bootPatchLevel = new DERTaggedObject(true, 719, AbootPatchlevel);
-
-            ASN1Encodable[] teeEnforcedEncodables;
-
-            // Support device properties attestation. The requested IDs describe the real
-            // device (this runs in system_server), so replace them with the spoofed profile.
+            // Support device properties attestation. The requested IDs are already
+            // read from the spoofed Build fields in the target process; the PIF
+            // profile wins so the certificate and GMS-visible Build cannot diverge.
             if (params.brand != null) {
-                var Abrand = new DEROctetString(idValue(params.brand, "BRAND"));
-                var Adevice = new DEROctetString(idValue(params.device, "DEVICE"));
-                var Aproduct = new DEROctetString(idValue(params.product, "PRODUCT"));
-                var Amanufacturer = new DEROctetString(idValue(params.manufacturer, "MANUFACTURER"));
-                var Amodel = new DEROctetString(idValue(params.model, "MODEL"));
-                var brand = new DERTaggedObject(true, 710, Abrand);
-                var device = new DERTaggedObject(true, 711, Adevice);
-                var product = new DERTaggedObject(true, 712, Aproduct);
-                var manufacturer = new DERTaggedObject(true, 716, Amanufacturer);
-                var model = new DERTaggedObject(true, 717, Amodel);
-
-                teeEnforcedEncodables = new ASN1Encodable[]{purpose, algorithm, keySize, digest, ecCurve,
-                        noAuthRequired, origin, rootOfTrust, osVersion, osPatchLevel,
-                        brand, device, product, manufacturer, model, vendorPatchLevel,
-                        bootPatchLevel};
-            } else {
-                teeEnforcedEncodables = new ASN1Encodable[]{purpose, algorithm, keySize, digest, ecCurve,
-                        noAuthRequired, origin, rootOfTrust, osVersion, osPatchLevel, vendorPatchLevel,
-                        bootPatchLevel};
+                tee.put(tagNo(Tag.ATTESTATION_ID_BRAND),
+                        new DEROctetString(idValue(params.brand, "BRAND")));
+            }
+            if (params.device != null) {
+                tee.put(tagNo(Tag.ATTESTATION_ID_DEVICE),
+                        new DEROctetString(idValue(params.device, "DEVICE")));
+            }
+            if (params.product != null) {
+                tee.put(tagNo(Tag.ATTESTATION_ID_PRODUCT),
+                        new DEROctetString(idValue(params.product, "PRODUCT")));
+            }
+            if (params.manufacturer != null) {
+                tee.put(tagNo(Tag.ATTESTATION_ID_MANUFACTURER),
+                        new DEROctetString(idValue(params.manufacturer, "MANUFACTURER")));
+            }
+            if (params.model != null) {
+                tee.put(tagNo(Tag.ATTESTATION_ID_MODEL),
+                        new DEROctetString(idValue(params.model, "MODEL")));
             }
 
-            var AcreationDateTime = new ASN1Integer(System.currentTimeMillis());
-            var AapplicationID = createApplicationId(uid);
+            TreeMap<Integer, ASN1Encodable> software = new TreeMap<>();
+            software.put(tagNo(Tag.CREATION_DATETIME),
+                    new ASN1Integer(System.currentTimeMillis()));
+            try {
+                software.put(tagNo(Tag.ATTESTATION_APPLICATION_ID), createApplicationId(uid));
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to create application ID", t);
+            }
 
-            var creationDateTime = new DERTaggedObject(true, 701, AcreationDateTime);
-            var applicationID = new DERTaggedObject(true, 709, AapplicationID);
+            ASN1Encodable[] teeEnforcedEncodables = toAuthorizationList(tee);
+            ASN1Encodable[] softwareEnforced = toAuthorizationList(software);
 
-            ASN1Encodable[] softwareEnforced = {creationDateTime, applicationID};
+            ASN1OctetString keyDescriptionOctetStr = getAsn1OctetString(
+                    teeEnforcedEncodables, softwareEnforced, params, securityLevel);
 
-            ASN1OctetString keyDescriptionOctetStr = getAsn1OctetString(teeEnforcedEncodables, softwareEnforced, params);
-
-            return new Extension(new ASN1ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17"), false, keyDescriptionOctetStr);
+            return new Extension(new ASN1ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17"),
+                    false, keyDescriptionOctetStr);
         } catch (Throwable t) {
             Log.e(TAG, Log.getStackTraceString(t));
         }
         return null;
     }
 
-    static int getOsVersion() {
-        String release = profileValue("RELEASE");
-        if (release == null) release = Build.VERSION.RELEASE;
-        int major = 16, minor = 0, patch = 0;
-
-        // Handle cases with additional suffixes like "/BP31"
-        release = release.split("/")[0];
-
-        String[] parts = release.split("\\.");
-        try {
-            if (parts.length > 0) major = Integer.parseInt(parts[0]);
-            if (parts.length > 1) minor = Integer.parseInt(parts[1]);
-            if (parts.length > 2) patch = Integer.parseInt(parts[2]);
-        } catch (NumberFormatException e) {
-            Log.w(TAG, "Unable to parse OS version: " + release);
+    private static ASN1Encodable[] toAuthorizationList(TreeMap<Integer, ASN1Encodable> fields) {
+        ASN1Encodable[] result = new ASN1Encodable[fields.size()];
+        int i = 0;
+        for (java.util.Map.Entry<Integer, ASN1Encodable> entry : fields.entrySet()) {
+            result[i++] = new DERTaggedObject(true, entry.getKey(), entry.getValue());
         }
+        return result;
+    }
 
-        return major * 10000 + minor * 100 + patch;
+    private static int tagNo(int tag) {
+        return tag & 0x0FFFFFFF;
+    }
+
+    static int getOsVersion() {
+        return KeyboxAttestationUtils.getOsVersion();
     }
 
     static int getPatchLevel() {
-        String patchLevel = profileValue("SECURITY_PATCH");
-        return convertPatchLevel(patchLevel != null ? patchLevel : Build.VERSION.SECURITY_PATCH, false);
+        return KeyboxAttestationUtils.getPatchLevel(false);
     }
 
     static int getPatchLevelLong() {
-        String patchLevel = profileValue("SECURITY_PATCH");
-        return convertPatchLevel(patchLevel != null ? patchLevel : Build.VERSION.SECURITY_PATCH, true);
+        return KeyboxAttestationUtils.getPatchLevel(true);
     }
 
     private static final String PIHOOKS_PREFIX = "persist.sys.pihooks_";
@@ -348,28 +407,11 @@ public final class KeyboxChainGenerator {
         return value == null ? requested : value.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static int convertPatchLevel(String patchLevel, boolean longFormat) {
-        try {
-            String[] parts = patchLevel.split("-");
-            int year = Integer.parseInt(parts[0]);
-            int month = Integer.parseInt(parts[1]);
-            if (longFormat) {
-                int day = Integer.parseInt(parts[2]);
-                return year * 10000 + month * 100 + day;
-            } else {
-                return year * 100 + month;
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Invalid patch level: " + patchLevel, e);
-            return 202404;
-        }
-    }
-
-    private static ASN1OctetString getAsn1OctetString(ASN1Encodable[] teeEnforcedEncodables, ASN1Encodable[] softwareEnforcedEncodables, KeyGenParameters params) throws IOException {
-        ASN1Integer attestationVersion = new ASN1Integer(100);
-        ASN1Enumerated attestationSecurityLevel = new ASN1Enumerated(1);
-        ASN1Integer keymasterVersion = new ASN1Integer(100);
-        ASN1Enumerated keymasterSecurityLevel = new ASN1Enumerated(1);
+    private static ASN1OctetString getAsn1OctetString(ASN1Encodable[] teeEnforcedEncodables, ASN1Encodable[] softwareEnforcedEncodables, KeyGenParameters params, int securityLevel) throws IOException {
+        ASN1Integer attestationVersion = new ASN1Integer(KeyboxAttestationUtils.getAttestVersion());
+        ASN1Enumerated attestationSecurityLevel = new ASN1Enumerated(securityLevel);
+        ASN1Integer keymasterVersion = new ASN1Integer(KeyboxAttestationUtils.getKeymasterVersion());
+        ASN1Enumerated keymasterSecurityLevel = new ASN1Enumerated(securityLevel);
         ASN1OctetString attestationChallenge = new DEROctetString(params.attestationChallenge);
         ASN1OctetString uniqueId = new DEROctetString(new byte[0]);
         ASN1Encodable softwareEnforced = new DERSequence(softwareEnforcedEncodables);
@@ -383,10 +425,18 @@ public final class KeyboxChainGenerator {
         return new DEROctetString(keyDescriptionHackSeq);
     }
 
+    /**
+     * Ported from Lunaris-AOSP CertificateGenerator.createApplicationId().
+     * Uses the signing-certificate history so the attested application ID matches
+     * what the platform reports on Android 13+.
+     */
     private static DEROctetString createApplicationId(int uid) throws Throwable {
         Context context = ActivityThread.currentApplication();
+        if (context == null && ActivityThread.currentActivityThread() != null) {
+            context = ActivityThread.currentActivityThread().getSystemContext();
+        }
         if (context == null) {
-            throw new IllegalStateException("createApplicationId: context not available from ActivityThread!");
+            throw new IllegalStateException("createApplicationId: no application or system context");
         }
 
         PackageManager pm = context.getPackageManager();
@@ -399,24 +449,35 @@ public final class KeyboxChainGenerator {
             throw new IllegalStateException("No packages found for UID: " + uid);
         }
 
-        int size = packages.length;
-        ASN1Encodable[] packageInfoAA = new ASN1Encodable[size];
+        List<ASN1Encodable> packageInfoList = new ArrayList<>(packages.length);
         Set<Digest> signatures = new HashSet<>();
         MessageDigest dg = MessageDigest.getInstance("SHA-256");
 
-        for (int i = 0; i < size; i++) {
-            String name = packages[i];
-            PackageInfo info = pm.getPackageInfo(name, PackageManager.GET_SIGNATURES);
+        for (String name : packages) {
+            PackageInfo info;
+            try {
+                info = pm.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES);
+            } catch (PackageManager.NameNotFoundException e) {
+                Log.w(TAG, "Package not found: " + name);
+                continue;
+            }
+            if (info == null) continue;
+
             ASN1Encodable[] arr = new ASN1Encodable[2];
             arr[ATTESTATION_PACKAGE_INFO_PACKAGE_NAME_INDEX] =
                     new DEROctetString(name.getBytes(StandardCharsets.UTF_8));
             arr[ATTESTATION_PACKAGE_INFO_VERSION_INDEX] =
                     new ASN1Integer(info.getLongVersionCode());
-            packageInfoAA[i] = new DERSequence(arr);
+            packageInfoList.add(new DERSequence(arr));
 
-            if (info != null && info.signatures != null) {
-                for (Signature s : info.signatures) {
-                    if (s != null) signatures.add(new Digest(dg.digest(s.toByteArray())));
+            if (info.signingInfo != null) {
+                Signature[] signers = info.signingInfo.hasMultipleSigners()
+                        ? info.signingInfo.getApkContentsSigners()
+                        : info.signingInfo.getSigningCertificateHistory();
+                if (signers != null) {
+                    for (Signature s : signers) {
+                        if (s != null) signatures.add(new Digest(dg.digest(s.toByteArray())));
+                    }
                 }
             }
         }
@@ -429,7 +490,7 @@ public final class KeyboxChainGenerator {
 
         ASN1Encodable[] applicationIdAA = new ASN1Encodable[2];
         applicationIdAA[ATTESTATION_APPLICATION_ID_PACKAGE_INFOS_INDEX] =
-                new DERSet(packageInfoAA);
+                new DERSet(packageInfoList.toArray(new ASN1Encodable[0]));
         applicationIdAA[ATTESTATION_APPLICATION_ID_SIGNATURE_DIGESTS_INDEX] =
                 new DERSet(signaturesAA);
 
@@ -462,25 +523,6 @@ public final class KeyboxChainGenerator {
         }
     }
 
-    private static KeyPair buildECKeyPair(KeyGenParameters params) throws Exception {
-        Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME);
-        Security.addProvider(new BouncyCastleProvider());
-        ECGenParameterSpec spec = new ECGenParameterSpec(params.ecCurveName);
-        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC", BouncyCastleProvider.PROVIDER_NAME);
-        kpg.initialize(spec);
-        return kpg.generateKeyPair();
-    }
-
-    private static KeyPair buildRSAKeyPair(KeyGenParameters params) throws Exception {
-        Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME);
-        Security.addProvider(new BouncyCastleProvider());
-        RSAKeyGenParameterSpec spec = new RSAKeyGenParameterSpec(
-                params.keySize, params.rsaPublicExponent);
-        KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA", BouncyCastleProvider.PROVIDER_NAME);
-        kpg.initialize(spec);
-        return kpg.generateKeyPair();
-    }
-
     private static void dlog(String msg) {
         if (DEBUG) Log.d(TAG, msg);
     }
@@ -499,6 +541,8 @@ public final class KeyboxChainGenerator {
 
         public List<Integer> purpose = new ArrayList<>();
         public List<Integer> digest = new ArrayList<>();
+        public List<Integer> padding = new ArrayList<>();
+        public List<Integer> rsaOaepMgfDigest = new ArrayList<>();
 
         public byte[] attestationChallenge;
         public byte[] brand;
@@ -511,10 +555,10 @@ public final class KeyboxChainGenerator {
         public boolean noAuthRequired;
 
         // Extra fields for response metadata
-        public int osVersion = KeyboxChainGenerator.getOsVersion();
-        public int osPatchLevel = KeyboxChainGenerator.getPatchLevel();
-        public int vendorPatchLevel = KeyboxChainGenerator.getPatchLevelLong();
-        public int bootPatchLevel = KeyboxChainGenerator.getPatchLevelLong();
+        public int osVersion = KeyboxAttestationUtils.getOsVersion();
+        public int osPatchLevel = KeyboxAttestationUtils.getPatchLevel(false);
+        public int vendorPatchLevel = KeyboxAttestationUtils.getPatchLevel(true);
+        public int bootPatchLevel = KeyboxAttestationUtils.getPatchLevel(true);
         public long creationDateTime = System.currentTimeMillis();
         public int userId = UserHandle.myUserId();
         public int origin = KeyOrigin.GENERATED;
@@ -554,6 +598,12 @@ public final class KeyboxChainGenerator {
                     case Tag.DIGEST:
                         digest.add(kp.value.getDigest());
                         break;
+                    case Tag.PADDING:
+                        padding.add(kp.value.getPaddingMode());
+                        break;
+                    case Tag.RSA_OAEP_MGF_DIGEST:
+                        rsaOaepMgfDigest.add(kp.value.getDigest());
+                        break;
                     case Tag.ATTESTATION_CHALLENGE:
                         attestationChallenge = kp.value.getBlob();
                         break;
@@ -578,6 +628,15 @@ public final class KeyboxChainGenerator {
                     case Tag.NO_AUTH_REQUIRED:
                         noAuthRequired = kp.value.getBoolValue();
                         break;
+                }
+            }
+            if (ecCurveName == null) {
+                switch (keySize) {
+                    case 224: ecCurveName = "secp224r1"; break;
+                    case 256: ecCurveName = "secp256r1"; break;
+                    case 384: ecCurveName = "secp384r1"; break;
+                    case 521: ecCurveName = "secp521r1"; break;
+                    default: break;
                 }
             }
         }
