@@ -57,7 +57,6 @@ import java.security.Signature;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPrivateCrtKeySpec;
@@ -397,7 +396,7 @@ public class KeyboxUtils {
             ECPrivateKeyParameters keyParam =
                     new ECPrivateKeyParameters(bcKey.getD(), domainParams);
             return new ECContentSigner(sigAlgId, keyParam);
-        } else if (privateKey instanceof ECPrivateKey) {
+        } else if (privateKey instanceof java.security.interfaces.ECPrivateKey) {
             ECPrivateKeyParameters keyParam =
                     (ECPrivateKeyParameters) ECUtil.generatePrivateKeyParameter(privateKey);
             return new ECContentSigner(sigAlgId, keyParam);

@@ -186,12 +186,10 @@ class PrivacyItemController @Inject constructor(
             return
         }
         val list = privacyItemMonitors.flatMap { it.getActivePrivacyItems() }.distinct()
-        val visible = if (hideScreenCapture()) {
-            list.filter { it.privacyType != PrivacyType.TYPE_MEDIA_PROJECTION }
-        } else {
-            list
-        }
-        privacyList = processNewList(visible)
+        val hiddenType = if (hideScreenCapture()) PrivacyType.TYPE_MEDIA_PROJECTION else null
+        val visible = list.filter { it.privacyType != hiddenType }
+        // processNewList can bring back a recently expired item, so filter the result too.
+        privacyList = processNewList(visible).filter { it.privacyType != hiddenType }
     }
 
     /**
