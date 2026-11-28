@@ -873,12 +873,13 @@ public final class NotificationPanelViewController implements Dumpable {
                 // Re-run the configuration listeners and the view hierarchy so every split
                 // shade consumer picks up the new value, the same way a rotation does.
                 mConfigurationController.onConfigurationChanged(
-                        mContext.getResources().getConfiguration());
-                mView.dispatchConfigurationChanged(mContext.getResources().getConfiguration());
+                        mView.getContext().getResources().getConfiguration());
+                mView.dispatchConfigurationChanged(
+                        mView.getContext().getResources().getConfiguration());
             }
         };
         mSplitShadeEnabled =
-                LargeScreenUtils.shouldUseSplitNotificationShade(mContext);
+                LargeScreenUtils.shouldUseSplitNotificationShade(mView.getContext());
         mView.setWillNotDraw(!DEBUG_DRAWABLE);
         mShadeHeaderController = shadeHeaderController;
         mLayoutInflater = layoutInflater;
@@ -1269,7 +1270,7 @@ public final class NotificationPanelViewController implements Dumpable {
 
     public void updateResources() {
         final boolean newSplitShadeEnabled =
-                LargeScreenUtils.shouldUseSplitNotificationShade(mContext);
+                LargeScreenUtils.shouldUseSplitNotificationShade(mView.getContext());
         final boolean splitShadeChanged = mSplitShadeEnabled != newSplitShadeEnabled;
         mSplitShadeEnabled = newSplitShadeEnabled;
         mQsController.updateResources();
