@@ -348,7 +348,7 @@ public abstract class SystemUIModule {
 
     @Provides
     @SysUISingleton
-    static BcSmartspaceDataPlugin provideBcSmartspaceDataPlugin(Context context) {
-        return new BcSmartspaceDataProvider(context);
+    static BcSmartspaceDataPlugin provideBcSmartspaceDataPlugin() {
+        return new BcSmartspaceDataProvider();
     }
 }

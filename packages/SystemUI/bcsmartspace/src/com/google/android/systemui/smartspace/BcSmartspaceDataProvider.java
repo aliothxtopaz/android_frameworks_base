@@ -48,6 +48,14 @@ public final class BcSmartspaceDataProvider implements BcSmartspaceDataPlugin {
     }
 
     public BcSmartspaceDataProvider(Context context) {
+        if (context == null) {
+            // SystemUI-core has no Context binding in this component, so resolve the
+            // application lazily instead of asking Dagger for one.
+            try {
+                context = android.app.ActivityThread.currentApplication();
+            } catch (Throwable ignored) {
+            }
+        }
         mWeatherSource = context == null
                 ? null : new OmniJawsWeatherSource(context, this::rebuildTargets);
     }
