@@ -220,6 +220,9 @@ public final class KeyboxChainGenerator {
     private static Extension createExtension(KeyGenParameters params, int uid, int securityLevel) {
         try {
             Context context = ActivityThread.currentApplication();
+            if (context == null && ActivityThread.currentActivityThread() != null) {
+                context = ActivityThread.currentActivityThread().getSystemContext();
+            }
             if (context == null) {
                 Log.e(TAG, "Context is null in createExtension");
                 return null;
