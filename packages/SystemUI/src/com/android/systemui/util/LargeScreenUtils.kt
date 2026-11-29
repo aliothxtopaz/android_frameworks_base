@@ -1,6 +1,7 @@
 package com.android.systemui.util
 
 import android.content.Context
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.UserHandle
 import android.provider.Settings
@@ -14,11 +15,13 @@ object LargeScreenUtils {
      */
     @JvmStatic
     fun shouldUseSplitNotificationShade(context: Context): Boolean {
-        // A user toggle in Ashes on Fire can force the split shade on phones, which do not
-        // enable it through resources. Zero keeps the resource-defined behaviour.
+        // The Ashes on Fire toggle is for wide layouts; the split shade does not make sense in
+        // portrait on a phone, so only honour it in landscape.
+        val landscape = context.resources.configuration.orientation ==
+                Configuration.ORIENTATION_LANDSCAPE
         val enabled = Settings.System.getIntForUser(context.contentResolver,
                 Settings.System.QS_SPLIT_SHADE, 0, UserHandle.USER_CURRENT) != 0
-        return enabled || context.resources.getBoolean(
+        return (enabled && landscape) || context.resources.getBoolean(
                 R.bool.config_use_split_notification_shade)
     }
 
