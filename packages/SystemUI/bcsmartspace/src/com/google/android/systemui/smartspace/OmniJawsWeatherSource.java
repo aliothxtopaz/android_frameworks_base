@@ -24,8 +24,11 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.res.Resources;
 import android.database.ContentObserver;
 import android.database.Cursor;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -59,6 +62,10 @@ final class OmniJawsWeatherSource {
     private static final String[] WEATHER_PROJECTION = {
             "city", "temperature", "condition", "condition_code"
     };
+
+    // OmniJaws ships its condition drawables as <prefix>_<conditionCode>.
+    private static final String[] ICON_PREFIXES =
+            {"weatherclient", "outline", "google", "weather"};
 
     // Keys understood by com.android.systemui.plugins.WeatherData#fromBundle().
     private static final String EXTRA_DESCRIPTION = "description";
@@ -176,6 +183,7 @@ final class OmniJawsWeatherSource {
         final SmartspaceAction headerAction = new SmartspaceAction.Builder(
                 "omnijaws_weather", temperatureText)
                 .setSubtitle(subtitle)
+                .setIcon(loadConditionIcon(conditionCode))
                 .build();
         final SmartspaceAction baseAction = new SmartspaceAction.Builder(
                 "omnijaws_weather", city == null ? OMNIJAWS_PACKAGE : city)
@@ -192,5 +200,30 @@ final class OmniJawsWeatherSource {
                 .setCreationTimeMillis(now - 60 * 60 * 1000L)
                 .setExpiryTimeMillis(now + 24 * 60 * 60 * 1000L)
                 .build();
+    }
+
+    /**
+     * OmniJaws keeps its condition drawables in its own package as
+     * {@code <prefix>_<conditionCode>}. Resolve one so the smartspace card shows the
+     * same 20dp condition icon Voltage's At a Glance does; the card silently drops
+     * the icon if this returns null.
+     */
+    private Icon loadConditionIcon(int conditionCode) {
+        try {
+            Resources res = mContext.getPackageManager()
+                    .getResourcesForApplication(OMNIJAWS_PACKAGE);
+            for (String prefix : ICON_PREFIXES) {
+                int id = res.getIdentifier(prefix + "_" + conditionCode,
+                        "drawable", OMNIJAWS_PACKAGE);
+                if (id != 0) {
+                    return Icon.createWithResource(OMNIJAWS_PACKAGE, id);
+                }
+            }
+            int id = res.getIdentifier("weatherclient_na", "drawable", OMNIJAWS_PACKAGE);
+            return id == 0 ? null : Icon.createWithResource(OMNIJAWS_PACKAGE, id);
+        } catch (PackageManager.NameNotFoundException e) {
+            Log.w(TAG, "OmniJaws icon pack unavailable", e);
+            return null;
+        }
     }
 }
