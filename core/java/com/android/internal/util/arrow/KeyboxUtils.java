@@ -266,7 +266,24 @@ public class KeyboxUtils {
 
             Log.i(TAG, "Keybox slot=" + algorithm + " certs=" + ordered.size()
                     + " signer=" + signer.getSubjectX500Principal().getName()
-                    + " issuer=" + signer.getIssuerX500Principal().getName());
+                    + " issuer=" + signer.getIssuerX500Principal().getName()
+                    + " serial=" + signer.getSerialNumber().toString(16).toUpperCase()
+                    + " notAfter=" + signer.getNotAfter());
+            // An expired keybox still signs, so attestation "works" but Google rejects
+            // the chain: DEVICE falls back to BASIC. Serial is printed above so it can be
+            // looked up in https://android.googleapis.com/attestation/status (revocation).
+            final long now = System.currentTimeMillis();
+            for (Certificate certificate : ordered) {
+                if (!(certificate instanceof X509Certificate)) continue;
+                final X509Certificate x509 = (X509Certificate) certificate;
+                if (x509.getNotAfter().getTime() < now) {
+                    Log.w(TAG, "Keybox slot " + algorithm + " certificate expired on "
+                            + x509.getNotAfter() + " ("
+                            + x509.getSubjectX500Principal().getName()
+                            + "); Play Integrity DEVICE will fail until a non-expired"
+                            + " keybox is imported");
+                }
+            }
             return new Keybox(algorithm, privateKey, ordered);
         } catch (Exception e) {
             Log.e(TAG, "Invalid keybox slot " + algorithm, e);
