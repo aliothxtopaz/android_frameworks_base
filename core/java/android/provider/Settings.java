@@ -5837,6 +5837,12 @@ public final class Settings {
         public static final String RECENTS_LOCKED_TASKS = "recents_locked_tasks";
 
         /**
+         * Whether heads-up notifications should be shown in a compact style.
+         * @hide
+         */
+        public static final String COMPACT_HEADS_UP = "compact_heads_up";
+
+        /**
          * Whether to show notification volume control slider separate from ring.
          * @hide
          */
