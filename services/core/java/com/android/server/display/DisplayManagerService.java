@@ -428,6 +428,11 @@ public final class DisplayManagerService extends SystemService {
     @GuardedBy("mSyncRoot")
     private boolean mMinimalPostProcessingAllowed;
 
+    // Whether display events for private displays must be withheld from callers that cannot
+    // access the display (Settings.System.HIDE_SCREEN_CAPTURE_STATUS).
+    @GuardedBy("mSyncRoot")
+    private boolean mHideScreenCaptureStatus;
+
     // Receives notifications about changes to Settings.
     private SettingsObserver mSettingsObserver;
 
@@ -837,6 +842,9 @@ public final class DisplayManagerService extends SystemService {
             mContext.getContentResolver().registerContentObserver(
                     Settings.Secure.getUriFor(
                         Settings.Secure.MINIMAL_POST_PROCESSING_ALLOWED), false, this);
+            mContext.getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor(
+                        Settings.System.HIDE_SCREEN_CAPTURE_STATUS), false, this);
         }
 
         @Override
@@ -855,6 +863,8 @@ public final class DisplayManagerService extends SystemService {
     private void updateSettingsLocked() {
         mMinimalPostProcessingAllowed = Settings.Secure.getIntForUser(mContext.getContentResolver(),
                 Settings.Secure.MINIMAL_POST_PROCESSING_ALLOWED, 1, UserHandle.USER_CURRENT) != 0;
+        mHideScreenCaptureStatus = Settings.System.getIntForUser(mContext.getContentResolver(),
+                Settings.System.HIDE_SCREEN_CAPTURE_STATUS, 0, UserHandle.USER_CURRENT) != 0;
     }
 
     private void updateUserDisabledHdrTypesFromSettingsLocked() {
@@ -2388,6 +2398,15 @@ public final class DisplayManagerService extends SystemService {
         if (display.isEnabledLocked()) {
             int displayId = display.getDisplayIdLocked();
             Message msg = mHandler.obtainMessage(MSG_DELIVER_DISPLAY_EVENT, displayId, event);
+            if (mHideScreenCaptureStatus) {
+                // Snapshot the display while it still exists: a removed display is deleted from
+                // the mapper before the event is delivered, and the delivery filter needs to know
+                // who was allowed to access it.
+                final DisplayInfo info = display.getDisplayInfoLocked();
+                if ((info.flags & Display.FLAG_PRIVATE) != 0) {
+                    msg.obj = new DisplayInfo(info);
+                }
+            }
             mHandler.sendMessage(msg);
         }
     }
@@ -2417,7 +2436,7 @@ public final class DisplayManagerService extends SystemService {
     // Runs on Handler thread.
     // Delivers display event notifications to callbacks.
     private void deliverDisplayEvent(int displayId, ArraySet<Integer> uids,
-            @DisplayEvent int event) {
+            @DisplayEvent int event, @Nullable DisplayInfo privateInfo) {
         if (DEBUG) {
             Slog.d(TAG, "Delivering display event: displayId="
                     + displayId + ", event=" + event);
@@ -2429,9 +2448,19 @@ public final class DisplayManagerService extends SystemService {
             count = mCallbacks.size();
             mTempCallbacks.clear();
             for (int i = 0; i < count; i++) {
-                if (uids == null || uids.contains(mCallbacks.valueAt(i).mUid)) {
-                    mTempCallbacks.add(mCallbacks.valueAt(i));
+                final CallbackRecord record = mCallbacks.valueAt(i);
+                if ((uids != null && !uids.contains(record.mUid))
+                        // While HIDE_SCREEN_CAPTURE_STATUS is set a media projection display must
+                        // be invisible to every uid that cannot already access it, otherwise the
+                        // display add/remove pair is a recording indicator.
+                        || (privateInfo != null && (privateInfo.flags & Display.FLAG_PRIVATE) != 0
+                                && record.mUid != privateInfo.ownerUid
+                                && record.mUid != Process.SYSTEM_UID
+                                && record.mUid != Process.ROOT_UID
+                                && !isUidPresentOnDisplayInternal(record.mUid, displayId))) {
+                    continue;
                 }
+                mTempCallbacks.add(record);
             }
         }
 
@@ -2752,7 +2781,7 @@ public final class DisplayManagerService extends SystemService {
                     break;
 
                 case MSG_DELIVER_DISPLAY_EVENT:
-                    deliverDisplayEvent(msg.arg1, null, msg.arg2);
+                    deliverDisplayEvent(msg.arg1, null, msg.arg2, (DisplayInfo) msg.obj);
                     break;
 
                 case MSG_REQUEST_TRAVERSAL:
@@ -2792,7 +2821,7 @@ public final class DisplayManagerService extends SystemService {
                         uids = display.getPendingFrameRateOverrideUids();
                         display.clearPendingFrameRateOverrideUids();
                     }
-                    deliverDisplayEvent(msg.arg1, uids, msg.arg2);
+                    deliverDisplayEvent(msg.arg1, uids, msg.arg2, null);
                     break;
 
                 case MSG_DELIVER_DISPLAY_GROUP_EVENT:
