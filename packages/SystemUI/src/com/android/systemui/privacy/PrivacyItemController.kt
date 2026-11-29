@@ -22,6 +22,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.UserHandle
 import android.provider.Settings
+import android.util.Log
 import com.android.internal.annotations.VisibleForTesting
 import com.android.systemui.Dumpable
 import com.android.systemui.appops.AppOpsController
@@ -78,7 +79,6 @@ class PrivacyItemController @Inject constructor(
         val list = privacyList
         callbacks.forEach { it.get()?.onPrivacyItemsChanged(list) }
     }
-
     private val updateListAndNotifyChanges = Runnable {
         updatePrivacyList()
         uiExecutor.execute(notifyChanges)
@@ -186,8 +186,12 @@ class PrivacyItemController @Inject constructor(
             return
         }
         val list = privacyItemMonitors.flatMap { it.getActivePrivacyItems() }.distinct()
-        val hiddenType = if (hideScreenCapture()) PrivacyType.TYPE_MEDIA_PROJECTION else null
+        val hideCapture = hideScreenCapture()
+        val hiddenType = if (hideCapture) PrivacyType.TYPE_MEDIA_PROJECTION else null
         val visible = list.filter { it.privacyType != hiddenType }
+        if (hideCapture && list.size != visible.size) {
+            Log.d(TAG, "hideScreenCapture: dropped ${list.size - visible.size} media projection item(s)")
+        }
         // processNewList can bring back a recently expired item, so filter the result too.
         privacyList = processNewList(visible).filter { it.privacyType != hiddenType }
     }

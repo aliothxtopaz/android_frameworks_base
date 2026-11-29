@@ -200,7 +200,10 @@ public class PhoneStatusBarPolicy
                 false, new ContentObserver(mHandler) {
                     @Override
                     public void onChange(boolean selfChange) {
-                        if (shouldHideScreenCapture()) {
+                        final boolean hide = shouldHideScreenCapture();
+                        android.util.Log.d("PhoneStatusBarPolicy",
+                                "hide_screen_capture_status=" + hide);
+                        if (hide) {
                             mIconController.setIconVisibility(mSlotScreenRecord, false);
                             mIconController.setIconVisibility(mSlotCast, false);
                         }

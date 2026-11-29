@@ -23,6 +23,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ContentResolver;
+import android.database.ContentObserver;
 import android.content.Context;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -34,6 +35,7 @@ import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.IBinder;
 import android.os.RemoteException;
 import android.os.UserHandle;
@@ -192,7 +194,7 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
                         Settings.System.SHOW_TOUCHES, 0) != 0;
 
                 setTapsVisible(mShowTaps);
-                setStopDotVisible(mShowStopDot);
+                setStopDotVisible(mShowStopDot && !hideScreenCapture());
 
                 mRecorder = new ScreenMediaRecorder(
                         mUserContextTracker.getUserContext(),
@@ -282,16 +284,37 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
         return mBinder;
     }
 
+    private final ContentObserver mHideScreenCaptureObserver =
+            new ContentObserver(new Handler(Looper.getMainLooper())) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    final boolean recording = mController.isRecording();
+                    setStopDotVisible(mShowStopDot && !hideScreenCapture());
+                    if (recording) {
+                        createRecordingNotification();
+                    }
+                }
+            };
+
     @Override
     public void onCreate() {
         super.onCreate();
         mController.addCallback((RecordingController.RecordingStateChangeCallback) mBinder);
+        getContentResolver().registerContentObserver(
+                Settings.System.getUriFor(Settings.System.HIDE_SCREEN_CAPTURE_STATUS),
+                false, mHideScreenCaptureObserver);
     }
 
     @Override
     public void onDestroy() {
+        getContentResolver().unregisterContentObserver(mHideScreenCaptureObserver);
         mController.removeCallback((RecordingController.RecordingStateChangeCallback) mBinder);
         super.onDestroy();
+    }
+
+    private boolean hideScreenCapture() {
+        return Settings.System.getIntForUser(getContentResolver(),
+                Settings.System.HIDE_SCREEN_CAPTURE_STATUS, 0, UserHandle.USER_CURRENT) != 0;
     }
 
     @VisibleForTesting
@@ -347,7 +370,8 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
         String notificationTitle = res.getString(R.string.screenrecord_start_error);
 
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_screenrecord)
+                .setSmallIcon(hideScreenCapture()
+                        ? R.drawable.ic_screenrecord_hidden : R.drawable.ic_screenrecord)
                 .setContentTitle(notificationTitle)
                 .addExtras(extras);
         startForeground(NOTIFICATION_RECORDING_ID, builder.build());
@@ -414,7 +438,8 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
                 .setContentTitle(notificationTitle)
                 .setContentText(
                         getResources().getString(R.string.screenrecord_background_processing_label))
-                .setSmallIcon(R.drawable.ic_screenrecord)
+                .setSmallIcon(hideScreenCapture()
+                        ? R.drawable.ic_screenrecord_hidden : R.drawable.ic_screenrecord)
                 .addExtras(extras);
         return builder.build();
     }
