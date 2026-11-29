@@ -696,9 +696,11 @@ public abstract class AndroidKeyStoreKeyPairGeneratorSpi extends KeyPairGenerato
             // signed by the keybox. This never asks the TEE to attest
             // ATTESTATION_ID_* (the -66 CANNOT_ATTEST_IDS path) and still leaves
             // a key that can sign. Non-targets keep the real TEE key.
-            KeyMetadata metadata = KeyboxImitationHooks.maybeGenerateImportedKey(
-                    iSecurityLevel, descriptor, keyGenArgs, flags,
-                    mSpec.isStrongBoxBacked());
+            KeyMetadata metadata = mAttestKeyDescriptor == null
+                    ? KeyboxImitationHooks.maybeGenerateImportedKey(
+                            iSecurityLevel, descriptor, keyGenArgs, flags,
+                            mSpec.isStrongBoxBacked())
+                    : null;
             final boolean importedSoftwareKey = metadata != null;
             if (metadata == null) {
                 metadata = iSecurityLevel.generateKey(descriptor, mAttestKeyDescriptor,
