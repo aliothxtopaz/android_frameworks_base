@@ -1061,7 +1061,9 @@ public class NotificationStackScrollLayout extends ViewGroup implements Dumpable
     }
 
     void updateSidePadding(int viewWidth) {
-        if (viewWidth == 0 || !mSkinnyNotifsInLandscape) {
+        // In split shade the notifications already only occupy half the screen; the skinny padding
+        // would eat a whole tile width of the halved column on each side.
+        if (viewWidth == 0 || !mSkinnyNotifsInLandscape || mShouldUseSplitNotificationShade) {
             mSidePaddings = mMinimumPaddings;
             return;
         }

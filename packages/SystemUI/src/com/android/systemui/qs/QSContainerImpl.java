@@ -158,8 +158,12 @@ public class QSContainerImpl extends FrameLayout implements Dumpable {
         int horizontalMargins = getResources().getDimensionPixelSize(R.dimen.qs_horizontal_margin);
         int horizontalPadding = getResources().getDimensionPixelSize(
                 R.dimen.qs_content_horizontal_padding);
-        int tilesPageMargin = getResources().getDimensionPixelSize(
-                R.dimen.qs_tiles_page_horizontal_margin);
+        // In split shade the tiles page margin must be half the horizontal margin, otherwise the
+        // full space between two pages is twice the margin and the next page does not snap in
+        // right after a swipe (same relationship AOSP hard-codes in values-sw600dp-land).
+        int tilesPageMargin = LargeScreenUtils.useSplitShadePhoneValues(mContext)
+                ? horizontalMargins / 2
+                : getResources().getDimensionPixelSize(R.dimen.qs_tiles_page_horizontal_margin);
         boolean marginsChanged = horizontalPadding != mContentHorizontalPadding
                 || horizontalMargins != mHorizontalMargins
                 || tilesPageMargin != mTilesPageMargin;

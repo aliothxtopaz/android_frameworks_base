@@ -488,6 +488,11 @@
 
     <dimen name="notification_panel_margin_horizontal">0dp</dimen>
 
+    <!-- Split shade values used when the split-tuned sw600dp resources are not available (a phone
+         in landscape). See LargeScreenUtils.useSplitShadePhoneValues. -->
+    <dimen name="notification_panel_margin_horizontal_split_shade">16dp</dimen>
+    <dimen name="split_shade_notifications_scrim_margin_bottom_split_shade">16dp</dimen>
+
     <dimen name="brightness_mirror_height">48dp</dimen>
 
     <dimen name="volume_dialog_panel_transparent_padding_horizontal">8dp</dimen>

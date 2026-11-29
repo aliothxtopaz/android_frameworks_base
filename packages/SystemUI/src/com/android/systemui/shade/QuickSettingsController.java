@@ -404,7 +404,9 @@ public class QuickSettingsController {
         }
         mSplitShadeNotificationsScrimMarginBottom =
                 mResources.getDimensionPixelSize(
-                        R.dimen.split_shade_notifications_scrim_margin_bottom);
+                        LargeScreenUtils.useSplitShadePhoneValues(mPanelView.getContext())
+                                ? R.dimen.split_shade_notifications_scrim_margin_bottom_split_shade
+                                : R.dimen.split_shade_notifications_scrim_margin_bottom);
 
         mUseLargeScreenShadeHeader =
                 LargeScreenUtils.shouldUseLargeScreenShadeHeader(mPanelView.getResources());

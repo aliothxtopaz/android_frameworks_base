@@ -18,6 +18,7 @@ import com.android.systemui.qs.QSPanel.QSTileLayout;
 import com.android.systemui.qs.QSPanelControllerBase.TileRecord;
 import com.android.systemui.qs.tileimpl.HeightOverrideable;
 import com.android.systemui.qs.tileimpl.QSTileViewImplKt;
+import com.android.systemui.util.LargeScreenUtils;
 
 import java.util.ArrayList;
 
@@ -122,18 +123,27 @@ public class TileLayout extends ViewGroup implements QSTileLayout {
 
     public boolean updateResources() {
         final Resources res = mContext.getResources();
-        mResourceColumns = Math.max(1, res.getInteger(R.integer.quick_settings_num_columns));
+        final boolean splitShade = LargeScreenUtils.useSplitShadePhoneValues(mContext);
+        mResourceColumns = Math.max(1, res.getInteger(splitShade
+                ? R.integer.quick_settings_num_columns_split_shade
+                : R.integer.quick_settings_num_columns));
         mMaxCellHeight = mContext.getResources().getDimensionPixelSize(mCellHeightResId);
         mCellMarginHorizontal = res.getDimensionPixelSize(R.dimen.qs_tile_margin_horizontal);
         mSidePadding = useSidePadding() ? mCellMarginHorizontal / 2 : 0;
         mCellMarginVertical= res.getDimensionPixelSize(R.dimen.qs_tile_margin_vertical);
-        mMaxAllowedRows = Math.max(1, getResources().getInteger(R.integer.quick_settings_max_rows));
+        mMaxAllowedRows = getResourceMaxRows();
         if (mLessRows) mMaxAllowedRows = Math.max(mMinRows, mMaxAllowedRows - 1);
         if (updateColumns()) {
             requestLayout();
             return true;
         }
         return false;
+    }
+
+    protected int getResourceMaxRows() {
+        return Math.max(1, getResources().getInteger(LargeScreenUtils.useSplitShadePhoneValues(mContext)
+                ? R.integer.quick_settings_max_rows_split_shade
+                : R.integer.quick_settings_max_rows));
     }
 
     protected boolean useSidePadding() {

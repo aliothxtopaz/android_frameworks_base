@@ -58,6 +58,7 @@ class NotificationsQSContainerController @Inject constructor(
 
     private var qsExpanded = false
     private var splitShadeEnabled = false
+    private var splitShadePhoneLayout = false
     private var isQSDetailShowing = false
     private var isQSCustomizing = false
     private var isQSCustomizerAnimating = false
@@ -141,13 +142,16 @@ class NotificationsQSContainerController @Inject constructor(
         val newSplitShadeEnabled = LargeScreenUtils.shouldUseSplitNotificationShade(mView.context)
         val splitShadeEnabledChanged = newSplitShadeEnabled != splitShadeEnabled
         splitShadeEnabled = newSplitShadeEnabled
+        splitShadePhoneLayout = LargeScreenUtils.useSplitShadePhoneValues(mView.context)
         largeScreenShadeHeaderActive = LargeScreenUtils.shouldUseLargeScreenShadeHeader(resources)
         notificationsBottomMargin = resources.getDimensionPixelSize(
                 R.dimen.notification_panel_margin_bottom)
         largeScreenShadeHeaderHeight =
                 resources.getDimensionPixelSize(R.dimen.large_screen_shade_header_height)
         panelMarginHorizontal = resources.getDimensionPixelSize(
-                R.dimen.notification_panel_margin_horizontal)
+                if (splitShadePhoneLayout)
+                    R.dimen.notification_panel_margin_horizontal_split_shade
+                else R.dimen.notification_panel_margin_horizontal)
         topMargin = if (largeScreenShadeHeaderActive) {
             largeScreenShadeHeaderHeight
         } else {
@@ -156,7 +160,10 @@ class NotificationsQSContainerController @Inject constructor(
         updateConstraints()
 
         val scrimMarginChanged = ::scrimShadeBottomMargin.setAndReportChange(
-            resources.getDimensionPixelSize(R.dimen.split_shade_notifications_scrim_margin_bottom)
+            resources.getDimensionPixelSize(
+                if (splitShadePhoneLayout)
+                    R.dimen.split_shade_notifications_scrim_margin_bottom_split_shade
+                else R.dimen.split_shade_notifications_scrim_margin_bottom)
         )
         val footerOffsetChanged = ::footerActionsOffset.setAndReportChange(
             resources.getDimensionPixelSize(R.dimen.qs_footer_action_inset) +

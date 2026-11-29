@@ -26,6 +26,21 @@ object LargeScreenUtils {
     }
 
     /**
+     * Returns true if split shade is active but the split-tuned resources are not available.
+     *
+     * AOSP only enables split shade through [R.bool.config_use_split_notification_shade], which is
+     * true only in values-sw600dp-land and values-sw720dp-land, and only those folders carry the
+     * split layout values it tuned. A phone therefore runs the tablet-only split layout with phone
+     * values that assume a full-width shade. When this returns true (the user toggle in landscape
+     * on a phone) those values are corrected in code.
+     */
+    @JvmStatic
+    fun useSplitShadePhoneValues(context: Context): Boolean {
+        return shouldUseSplitNotificationShade(context) && !context.resources.getBoolean(
+                R.bool.config_use_split_notification_shade)
+    }
+
+    /**
      * Returns true if we should use large screen shade header:
      * [com.android.systemui.statusbar.phone.LargeScreenShadeHeaderController]
      * That should be true when we have enough horizontal space to show all info in one row.
