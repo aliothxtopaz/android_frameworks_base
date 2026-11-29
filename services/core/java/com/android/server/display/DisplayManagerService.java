@@ -2404,7 +2404,15 @@ public final class DisplayManagerService extends SystemService {
                 // who was allowed to access it.
                 final DisplayInfo info = display.getDisplayInfoLocked();
                 if ((info.flags & Display.FLAG_PRIVATE) != 0) {
-                    msg.obj = new DisplayInfo(info);
+                    // Snapshot the uids too. mDisplayAccessUIDs is updated when the display goes
+                    // away, so a removal event would otherwise leak to every listener exactly like
+                    // an unfiltered event.
+                    final IntArray accessUids = mDisplayAccessUIDs.get(displayId);
+                    final IntArray allowedUids = new IntArray();
+                    if (accessUids != null) {
+                        allowedUids.addAll(accessUids);
+                    }
+                    msg.obj = new PrivateDisplayEvent(info, allowedUids);
                 }
             }
             mHandler.sendMessage(msg);
@@ -2436,7 +2444,7 @@ public final class DisplayManagerService extends SystemService {
     // Runs on Handler thread.
     // Delivers display event notifications to callbacks.
     private void deliverDisplayEvent(int displayId, ArraySet<Integer> uids,
-            @DisplayEvent int event, @Nullable DisplayInfo privateInfo) {
+            @DisplayEvent int event, @Nullable PrivateDisplayEvent privateEvent) {
         if (DEBUG) {
             Slog.d(TAG, "Delivering display event: displayId="
                     + displayId + ", event=" + event);
@@ -2453,11 +2461,11 @@ public final class DisplayManagerService extends SystemService {
                         // While HIDE_SCREEN_CAPTURE_STATUS is set a media projection display must
                         // be invisible to every uid that cannot already access it, otherwise the
                         // display add/remove pair is a recording indicator.
-                        || (privateInfo != null && (privateInfo.flags & Display.FLAG_PRIVATE) != 0
-                                && record.mUid != privateInfo.ownerUid
+                        || (privateEvent != null
+                                && record.mUid != privateEvent.info.ownerUid
                                 && record.mUid != Process.SYSTEM_UID
                                 && record.mUid != Process.ROOT_UID
-                                && !isUidPresentOnDisplayInternal(record.mUid, displayId))) {
+                                && privateEvent.accessUids.indexOf(record.mUid) == -1)) {
                     continue;
                 }
                 mTempCallbacks.add(record);
@@ -2781,7 +2789,7 @@ public final class DisplayManagerService extends SystemService {
                     break;
 
                 case MSG_DELIVER_DISPLAY_EVENT:
-                    deliverDisplayEvent(msg.arg1, null, msg.arg2, (DisplayInfo) msg.obj);
+                    deliverDisplayEvent(msg.arg1, null, msg.arg2, (PrivateDisplayEvent) msg.obj);
                     break;
 
                 case MSG_REQUEST_TRAVERSAL:
@@ -2872,6 +2880,17 @@ public final class DisplayManagerService extends SystemService {
             synchronized (mSyncRoot) {
                 scheduleTraversalLocked(false);
             }
+        }
+    }
+
+    /** Snapshot of a private display and the uids allowed to see it, taken at event time. */
+    private static final class PrivateDisplayEvent {
+        final DisplayInfo info;
+        final IntArray accessUids;
+
+        PrivateDisplayEvent(DisplayInfo info, IntArray accessUids) {
+            this.info = info;
+            this.accessUids = accessUids;
         }
     }
 

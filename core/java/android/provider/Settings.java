@@ -5830,6 +5830,13 @@ public final class Settings {
         public static final String HIDE_SCREEN_CAPTURE_STATUS = "hide_screen_capture_status";
 
         /**
+         * Comma separated package names whose recent tasks are kept when the
+         * recents view is cleared.
+         * @hide
+         */
+        public static final String RECENTS_LOCKED_TASKS = "recents_locked_tasks";
+
+        /**
          * Whether to show notification volume control slider separate from ring.
          * @hide
          */

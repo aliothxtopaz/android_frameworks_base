@@ -50,6 +50,7 @@ import android.app.ActivityManager;
 import android.app.ActivityTaskManager;
 import android.app.AppGlobals;
 import android.content.ComponentName;
+import android.provider.Settings;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
@@ -694,9 +695,17 @@ class RecentTasks {
 
     void removeAllVisibleTasks(int userId) {
         Set<Integer> profileIds = getProfileIds(userId);
+        final String lockedTasks = Settings.System.getStringForUser(
+                mService.mContext.getContentResolver(),
+                Settings.System.RECENTS_LOCKED_TASKS,
+                userId);
         for (int i = mTasks.size() - 1; i >= 0; --i) {
             final Task task = mTasks.get(i);
             if (!profileIds.contains(task.mUserId)) continue;
+            // Do not clear locked tasks; the launcher skips them too.
+            final ComponentName cn = task.intent != null ? task.intent.getComponent() : null;
+            if (lockedTasks != null && !lockedTasks.isEmpty() && cn != null
+                    && lockedTasks.contains(cn.getPackageName())) continue;
             if (isVisibleRecentTask(task)) {
                 mTasks.remove(i);
                 notifyTaskRemoved(task, true /* wasTrimmed */, true /* killProcess */);
