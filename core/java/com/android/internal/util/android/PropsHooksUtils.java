@@ -303,6 +303,50 @@ public class PropsHooksUtils {
                     setPropValue(pkg, key, value);
                 }
             }
+            // The fingerprint's first field is brand/product/device, and it has to
+            // match the BRAND/PRODUCT/DEVICE we just spoofed. A profile that copies
+            // a fingerprint from a different device (e.g. a cheetah product with a
+            // bluejay device) is rejected even though every value parses. Rebuild
+            // that field from the props we trust, and take ID/RELEASE/TYPE/TAGS
+            // from the fingerprint so the whole identity stays consistent.
+            final String fingerprint = SystemProperties.get(
+                    PIHOOKS_PREFIX + "FINGERPRINT", null);
+            if (TextUtils.isEmpty(fingerprint)) return;
+            // Brand/product/device, then RELEASE/ID/INCREMENTAL, then TYPE/TAGS.
+            // Some profiles lose the slash between RELEASE and ID, which turns the
+            // fingerprint into four colon-separated parts; accept that form too
+            // instead of rejecting the whole profile.
+            final String[] parts = fingerprint.split(":");
+            final String middle;
+            final String tail;
+            if (parts.length == 3) {
+                middle = parts[1];
+                tail = parts[2];
+            } else if (parts.length == 4 && parts[1].indexOf('/') < 0) {
+                middle = parts[1] + "/" + parts[2];
+                tail = parts[3];
+            } else {
+                Log.w(TAG, "Ignoring malformed fingerprint: " + fingerprint);
+                return;
+            }
+            final String brand = SystemProperties.get(PIHOOKS_PREFIX + "BRAND", null);
+            final String product = SystemProperties.get(PIHOOKS_PREFIX + "PRODUCT", null);
+            final String device = SystemProperties.get(PIHOOKS_PREFIX + "DEVICE", null);
+            if (!TextUtils.isEmpty(brand) && !TextUtils.isEmpty(product)
+                    && !TextUtils.isEmpty(device)) {
+                setPropValue(pkg, "FINGERPRINT",
+                        brand + "/" + product + "/" + device + ":" + middle + ":" + tail);
+            }
+            final String[] rel = middle.split("/");
+            if (rel.length == 3) {
+                setPropValue(pkg, "RELEASE", rel[0]);
+                setPropValue(pkg, "ID", rel[1]);
+            }
+            final String[] typeTags = tail.split("/");
+            if (typeTags.length == 2) {
+                setPropValue(pkg, "TYPE", typeTags[0]);
+                setPropValue(pkg, "TAGS", typeTags[1]);
+            }
         } catch (Exception e) {
             Log.e(TAG, "Failed to spoof Build props for " + pkg, e);
         }
