@@ -410,11 +410,13 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
                 Icon.createWithResource(this, R.drawable.ic_android),
                 getResources().getString(R.string.screenrecord_stop_label),
                 pendingIntent).build();
+        final boolean hide = hideScreenCapture();
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_screenrecord)
+                .setSmallIcon(hide
+                        ? R.drawable.ic_screenrecord_hidden : R.drawable.ic_screenrecord)
                 .setContentTitle(notificationTitle)
-                .setUsesChronometer(true)
-                .setColorized(true)
+                .setUsesChronometer(!hide)
+                .setColorized(!hide)
                 .setColor(getResources().getColor(R.color.GM2_red_700))
                 .setOngoing(true)
                 .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
