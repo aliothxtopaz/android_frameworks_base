@@ -53,8 +53,6 @@ import android.telephony.TelephonyManager;
 import android.util.ArraySet;
 import android.util.Log;
 
-import com.android.internal.util.arrow.KeyboxImitationHooks;
-
 import libcore.util.EmptyArray;
 
 import java.math.BigInteger;
@@ -691,21 +689,13 @@ public abstract class AndroidKeyStoreKeyPairGeneratorSpi extends KeyPairGenerato
 
             Collection<KeyParameter> keyGenArgs = constructKeyGenerationArguments();
 
-            // Lunaris-AOSP TrickyStore "GENERATE" mode: for Play Integrity
-            // targets, create + import a software key whose attestation chain is
-            // signed by the keybox. This never asks the TEE to attest
-            // ATTESTATION_ID_* (the -66 CANNOT_ATTEST_IDS path) and still leaves
-            // a key that can sign. Non-targets keep the real TEE key.
-            KeyMetadata metadata = mAttestKeyDescriptor == null
-                    ? KeyboxImitationHooks.maybeGenerateImportedKey(
-                            iSecurityLevel, descriptor, keyGenArgs, flags,
-                            mSpec.isStrongBoxBacked())
-                    : null;
-            final boolean importedSoftwareKey = metadata != null;
-            if (metadata == null) {
-                metadata = iSecurityLevel.generateKey(descriptor, mAttestKeyDescriptor,
-                        keyGenArgs, flags, additionalEntropy);
-            }
+            // Always let KeyStoreSecurityLevel create the real TEE key first: it
+            // strips ATTESTATION_ID_*, leaf-hacks the genuine chain and only
+            // falls back to a generated+imported software key if generation
+            // throws. Pre-empting it here replaced the real chain for every
+            // Play Integrity target.
+            KeyMetadata metadata = iSecurityLevel.generateKey(descriptor, mAttestKeyDescriptor,
+                    keyGenArgs, flags, additionalEntropy);
 
             AndroidKeyStorePublicKey publicKey =
                     AndroidKeyStoreProvider.makeAndroidKeyStorePublicKeyFromKeyEntryResponse(
@@ -713,7 +703,7 @@ public abstract class AndroidKeyStoreKeyPairGeneratorSpi extends KeyPairGenerato
             GenerateRkpKey keyGen = new GenerateRkpKey(ActivityThread
                     .currentApplication());
             try {
-                if (mSpec.getAttestationChallenge() != null && !importedSoftwareKey) {
+                if (mSpec.getAttestationChallenge() != null) {
                     keyGen.notifyKeyGenerated(securityLevel);
                 }
             } catch (RemoteException e) {
