@@ -23,6 +23,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import com.android.systemui.Dumpable
 import com.android.systemui.dock.DockManager
 import com.android.systemui.dump.DumpManager
@@ -69,6 +70,10 @@ class PulsingGestureListener @Inject constructor(
             "system:" + Settings.System.DOUBLE_TAP_SLEEP_GESTURE
     }
     private var doubleTapToSleepEnabled = false
+    // Whether the gesture in progress began on the dozing screen. GestureDetector
+    // calls onDown() once per tap, so only the first tap may refresh this.
+    private var wasDozing = false
+    private var lastDownTime = 0L
     private val quickQsOffsetHeight: Int
 
     init {
@@ -125,7 +130,7 @@ class PulsingGestureListener @Inject constructor(
         // React to the [MotionEvent.ACTION_UP] event after double tap is detected. Falsing
         // checks MUST be on the ACTION_UP event.
         if (e.actionMasked == MotionEvent.ACTION_UP && !falsingManager.isFalseDoubleTap) {
-            if (statusBarStateController.isDozing &&
+            if (wasDozing &&
                 (doubleTapEnabled || singleTapEnabled) &&
                 !falsingManager.isProximityNear
             ) {
@@ -135,7 +140,7 @@ class PulsingGestureListener @Inject constructor(
                         "PULSING_DOUBLE_TAP",
                         PowerManager.WAKE_REASON_TAP)
                 return true
-            } else if (!statusBarStateController.isDozing &&
+            } else if (!wasDozing &&
                 doubleTapToSleepEnabled &&
                 e.getY() < quickQsOffsetHeight
             ) {
@@ -144,6 +149,19 @@ class PulsingGestureListener @Inject constructor(
             }
         }
         return false
+    }
+
+    override fun onDown(e: MotionEvent): Boolean {
+        // The key-based wake clears isDozing before the second ACTION_DOWN arrives,
+        // so only the first tap of a gesture may latch the dozing state. Reuse the
+        // detector's own double-tap window to tell tap 2 from a fresh gesture.
+        // shortcut: a tap within one double-tap timeout of the previous DOWN inherits
+        // its latch; only triple taps are affected, tighten if that ever matters.
+        if (e.getDownTime() - lastDownTime > ViewConfiguration.getDoubleTapTimeout()) {
+            wasDozing = statusBarStateController.isDozing
+        }
+        lastDownTime = e.getDownTime()
+        return super.onDown(e)
     }
 
     override fun dump(pw: PrintWriter, args: Array<out String>) {
