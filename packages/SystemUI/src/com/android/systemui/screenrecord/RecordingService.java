@@ -79,6 +79,9 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
     private static final int NOTIFICATION_VIEW_ID = 4273;
     private static final String TAG = "RecordingService";
     private static final String CHANNEL_ID = "screen_record";
+    // A13 does not let an FGS notification be removed, but a LOW channel at least
+    // keeps the row silent while the user asked to hide the capture status.
+    private static final String CHANNEL_ID_HIDDEN = "screen_record_hidden";
     private static final String EXTRA_RESULT_CODE = "extra_resultCode";
     private static final String EXTRA_PATH = "extra_path";
     private static final String EXTRA_AUDIO_SOURCE = "extra_useAudio";
@@ -385,12 +388,15 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
     @VisibleForTesting
     protected void createRecordingNotification() {
         Resources res = getResources();
+        final boolean hide = hideScreenCapture();
+        final String channelId = hide ? CHANNEL_ID_HIDDEN : CHANNEL_ID;
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID,
+                channelId,
                 getString(R.string.screenrecord_name),
-                NotificationManager.IMPORTANCE_DEFAULT);
+                hide ? NotificationManager.IMPORTANCE_LOW
+                        : NotificationManager.IMPORTANCE_DEFAULT);
         channel.setDescription(getString(R.string.screenrecord_channel_description));
-        channel.enableVibration(true);
+        channel.enableVibration(!hide);
         mNotificationManager.createNotificationChannel(channel);
 
         Bundle extras = new Bundle();
@@ -410,8 +416,7 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
                 Icon.createWithResource(this, R.drawable.ic_android),
                 getResources().getString(R.string.screenrecord_stop_label),
                 pendingIntent).build();
-        final boolean hide = hideScreenCapture();
-        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
+        Notification.Builder builder = new Notification.Builder(this, channelId)
                 .setSmallIcon(hide
                         ? R.drawable.ic_screenrecord_hidden : R.drawable.ic_screenrecord)
                 .setContentTitle(notificationTitle)
@@ -428,6 +433,7 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
     @VisibleForTesting
     protected Notification createProcessingNotification() {
         Resources res = getApplicationContext().getResources();
+        final boolean hide = hideScreenCapture();
         String notificationTitle = mAudioSource == ScreenRecordingAudioSource.NONE
                 ? res.getString(R.string.screenrecord_ongoing_screen_only)
                 : res.getString(R.string.screenrecord_ongoing_screen_and_audio);
@@ -436,11 +442,12 @@ public class RecordingService extends Service implements ScreenMediaRecorderList
         extras.putString(Notification.EXTRA_SUBSTITUTE_APP_NAME,
                 res.getString(R.string.screenrecord_name));
 
-        Notification.Builder builder = new Notification.Builder(getApplicationContext(), CHANNEL_ID)
+        Notification.Builder builder = new Notification.Builder(getApplicationContext(),
+                hide ? CHANNEL_ID_HIDDEN : CHANNEL_ID)
                 .setContentTitle(notificationTitle)
                 .setContentText(
                         getResources().getString(R.string.screenrecord_background_processing_label))
-                .setSmallIcon(hideScreenCapture()
+                .setSmallIcon(hide
                         ? R.drawable.ic_screenrecord_hidden : R.drawable.ic_screenrecord)
                 .addExtras(extras);
         return builder.build();
