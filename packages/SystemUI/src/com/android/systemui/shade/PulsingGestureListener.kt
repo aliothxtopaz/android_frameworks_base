@@ -68,12 +68,14 @@ class PulsingGestureListener @Inject constructor(
     companion object {
         internal val DOUBLE_TAP_SLEEP_GESTURE =
             "system:" + Settings.System.DOUBLE_TAP_SLEEP_GESTURE
+        private const val AWAKE_TAP_TO_SLEEP_GUARD_MS = 1500L
     }
     private var doubleTapToSleepEnabled = false
     // Whether the gesture in progress began on the dozing screen. GestureDetector
     // calls onDown() once per tap, so only the first tap may refresh this.
     private var wasDozing = false
     private var lastDownTime = 0L
+    private var lastDozingEndTime = 0L
     private val quickQsOffsetHeight: Int
 
     init {
@@ -95,6 +97,14 @@ class PulsingGestureListener @Inject constructor(
                 DOUBLE_TAP_SLEEP_GESTURE)
 
         dumpManager.registerDumpable(this)
+
+        statusBarStateController.addCallback(object : StatusBarStateController.StateListener {
+            override fun onDozingChanged(isDozing: Boolean) {
+                if (!isDozing) {
+                    lastDozingEndTime = SystemClock.uptimeMillis()
+                }
+            }
+        })
 
         quickQsOffsetHeight = context.getResources().getDimensionPixelSize(
                 com.android.internal.R.dimen.quick_qs_offset_height)
@@ -142,7 +152,8 @@ class PulsingGestureListener @Inject constructor(
                 return true
             } else if (!wasDozing &&
                 doubleTapToSleepEnabled &&
-                e.getY() < quickQsOffsetHeight
+                e.getY() < quickQsOffsetHeight &&
+                SystemClock.uptimeMillis() - lastDozingEndTime > AWAKE_TAP_TO_SLEEP_GUARD_MS
             ) {
                 powerManager.goToSleep(e.getEventTime())
                 return true
