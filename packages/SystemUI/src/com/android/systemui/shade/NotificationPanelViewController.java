@@ -510,6 +510,9 @@ public final class NotificationPanelViewController implements Dumpable {
     private GestureDetector mDoubleTapGestureListener;
     private boolean mDoubleTapSleepEnabled;
     private boolean mDoubleTapSleepLockscreenEnabled;
+    /** Input queued while dozing arrives late; the waking tap must not also sleep. */
+    private static final long AWAKE_TAP_TO_SLEEP_GUARD_MS = 1500;
+    private long mLastDozingEndTime;
     private ContentObserver mHapticQsPulldownObserver;
     private ContentObserver mDoubleTapSleepObserver;
     private ContentObserver mDoubleTapSleepLockscreenObserver;
@@ -3071,6 +3074,9 @@ public final class NotificationPanelViewController implements Dumpable {
      */
     public void setDozing(boolean dozing, boolean animate) {
         if (dozing == mDozing) return;
+        if (!dozing) {
+            mLastDozingEndTime = android.os.SystemClock.uptimeMillis();
+        }
         mView.setDozing(dozing);
         mDozing = dozing;
         // TODO (b/) make listeners for this
@@ -4927,7 +4933,9 @@ public final class NotificationPanelViewController implements Dumpable {
                     ? mDoubleTapSleepLockscreenEnabled
                     : !mQsController.getExpanded() && mDoubleTapSleepEnabled
                             && event.getY() < mStatusBarHeaderHeightKeyguard;
-            if (doubleTapToSleep && !mPulsing && !mDozing) {
+            if (doubleTapToSleep && !mPulsing && !mDozing
+                    && android.os.SystemClock.uptimeMillis() - mLastDozingEndTime
+                            > AWAKE_TAP_TO_SLEEP_GUARD_MS) {
                 mDoubleTapGestureListener.onTouchEvent(event);
             }
 
