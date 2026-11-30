@@ -69,7 +69,6 @@ class PulsingGestureListener @Inject constructor(
             "system:" + Settings.System.DOUBLE_TAP_SLEEP_GESTURE
     }
     private var doubleTapToSleepEnabled = false
-    private var wasDozing = false
     private val quickQsOffsetHeight: Int
 
     init {
@@ -126,34 +125,25 @@ class PulsingGestureListener @Inject constructor(
         // React to the [MotionEvent.ACTION_UP] event after double tap is detected. Falsing
         // checks MUST be on the ACTION_UP event.
         if (e.actionMasked == MotionEvent.ACTION_UP && !falsingManager.isFalseDoubleTap) {
-            if (wasDozing) {
-                // This gesture started on the dozing screen, so it is a wake gesture.
-                // Do not fall through to the sleep branch: isDozing is already false
-                // here because the wake happened, and sleeping now is what made
-                // double-tap-to-wake bounce straight back to sleep.
-                if (doubleTapEnabled && !falsingManager.isProximityNear) {
-                    centralSurfaces.wakeUpIfDozing(
-                            SystemClock.uptimeMillis(),
-                            notificationShadeWindowView,
-                            "PULSING_DOUBLE_TAP",
-                            PowerManager.WAKE_REASON_TAP)
-                    return true
-                }
-                return false
-            }
-            if (doubleTapToSleepEnabled && e.getY() < quickQsOffsetHeight) {
+            if (statusBarStateController.isDozing &&
+                (doubleTapEnabled || singleTapEnabled) &&
+                !falsingManager.isProximityNear
+            ) {
+                centralSurfaces.wakeUpIfDozing(
+                        SystemClock.uptimeMillis(),
+                        notificationShadeWindowView,
+                        "PULSING_DOUBLE_TAP",
+                        PowerManager.WAKE_REASON_TAP)
+                return true
+            } else if (!statusBarStateController.isDozing &&
+                doubleTapToSleepEnabled &&
+                e.getY() < quickQsOffsetHeight
+            ) {
                 powerManager.goToSleep(e.getEventTime())
                 return true
             }
         }
         return false
-    }
-
-    override fun onDown(e: MotionEvent): Boolean {
-        // Latch the dozing state for this gesture: the wake clears
-        // statusBarStateController.isDozing before ACTION_UP arrives.
-        wasDozing = statusBarStateController.isDozing
-        return super.onDown(e)
     }
 
     override fun dump(pw: PrintWriter, args: Array<out String>) {
