@@ -602,6 +602,10 @@ public class KeyboxUtils {
      */
     public static boolean shouldSpoofAttestationIds() {
         try {
+            if (!android.os.SystemProperties.getBoolean("persist.sys.pixelprops.all", true)
+                    || !android.os.SystemProperties.getBoolean("persist.sys.pixelprops.gms", true)) {
+                return false;
+            }
             return PropsHooksUtils.isSpoofedProcess()
                     || PropImitationHooks.isSpoofingGms()
                     || KeyboxImitationHooks.isSpoofTargetProcess();

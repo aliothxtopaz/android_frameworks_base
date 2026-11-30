@@ -97,14 +97,15 @@ public class PropImitationHooks {
         }
 
         sProcessName = processName;
+        final boolean gmsSpoofingEnabled =
+                SystemProperties.getBoolean("persist.sys.pixelprops.all", true)
+                && SystemProperties.getBoolean("persist.sys.pixelprops.gms", true);
         final boolean isPackageGms = packageName.toLowerCase().contains(ANDROIDX_TEST)
                 || packageName.equals(PACKAGE_GMS_RESTORE)
                 || packageName.equals(PACKAGE_GMS);
-        sIsGms = isPackageGms && (processName.toLowerCase().contains(PROCESS_GMS_UNSTABLE)
-                || processName.toLowerCase().contains(PROCESS_GMS_PERSISTENT)
-                || processName.toLowerCase().contains(PROCESS_GMS_PIXEL_MIGRATE)
-                || processName.toLowerCase().contains(PROCESS_INSTRUMENTATION));
-        sIsFinsky = packageName.equals(PACKAGE_FINSKY);
+        sIsGms = gmsSpoofingEnabled && isPackageGms
+                && processName.toLowerCase().contains(PROCESS_GMS_UNSTABLE);
+        sIsFinsky = gmsSpoofingEnabled && packageName.equals(PACKAGE_FINSKY);
 
         /* Set Certified Properties for GMSCore
          * Set Stock Fingerprint for ARCore
