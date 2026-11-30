@@ -172,7 +172,13 @@ public final class KeyboxAttestationUtils {
 
     /** OS patch level as YYYYMM, or YYYYMMDD when {@code longFormat}. */
     public static int getPatchLevel(boolean longFormat) {
-        String patchLevel = Build.VERSION.SECURITY_PATCH;
+        String patchLevel = null;
+        if (KeyboxUtils.shouldSpoofAttestationIds()) {
+            patchLevel = KeyboxChainGenerator.getProfileValue("SECURITY_PATCH");
+        }
+        if (patchLevel == null || patchLevel.isEmpty()) {
+            patchLevel = Build.VERSION.SECURITY_PATCH;
+        }
         if (patchLevel == null || patchLevel.isEmpty()) {
             patchLevel = SystemProperties.get("ro.build.version.security_patch", "");
         }
@@ -215,6 +221,10 @@ public final class KeyboxAttestationUtils {
         byte[] fromProp = getPropDigest(PROP_VB_PUBLIC_KEY);
         if (fromProp != null) return fromProp;
         return getKeyboxDigest("bootkey");
+    }
+
+    public static byte[] getPropBootHash() {
+        return getPropDigest(PROP_VB_DIGEST);
     }
 
     public static byte[] getBootHash() {

@@ -54,8 +54,8 @@ public class PropsHooksUtils {
 
     private static final String[] PIHOOK_KEYS = {
             "BRAND", "DEVICE", "MANUFACTURER", "MODEL", "PRODUCT", "FINGERPRINT",
-            "ID", "HARDWARE", "RELEASE", "SECURITY_PATCH", "DEVICE_INITIAL_SDK_INT",
-            "SDK_INT", "TAGS", "TYPE"
+            "ID", "INCREMENTAL", "HARDWARE", "RELEASE", "SECURITY_PATCH",
+            "DEVICE_INITIAL_SDK_INT", "SDK_INT", "TAGS", "TYPE"
     };
 
     private static volatile boolean sIsPhotos;
@@ -286,12 +286,9 @@ public class PropsHooksUtils {
     }
 
     private static boolean shouldSpoofGMS(String packageName, String processName) {
-        final boolean sIsGms = packageName.equals(PACKAGE_GMS)
+        final boolean isDroidGuard = packageName.equals(PACKAGE_GMS)
                 && processName.toLowerCase().contains("unstable");
-        final boolean sIsFinsky = packageName.equals(PACKAGE_FINSKY);
-        final boolean googleApps = SystemProperties.getBoolean(SPOOF_PIXEL_GOOGLE, true)
-                && packageName.startsWith("com.google.");
-        return isSpoofingEnabled() && (sIsGms || sIsFinsky || googleApps)
+        return isSpoofingEnabled() && isDroidGuard
                 && SystemProperties.getBoolean(SPOOF_PIXEL_GMS, true);
     }
 
@@ -303,52 +300,55 @@ public class PropsHooksUtils {
                     setPropValue(pkg, key, value);
                 }
             }
-            // The fingerprint's first field is brand/product/device, and it has to
-            // match the BRAND/PRODUCT/DEVICE we just spoofed. A profile that copies
-            // a fingerprint from a different device (e.g. a cheetah product with a
-            // bluejay device) is rejected even though every value parses. Rebuild
-            // that field from the props we trust, and take ID/RELEASE/TYPE/TAGS
-            // from the fingerprint so the whole identity stays consistent.
+            // PIF JSON files commonly use FIRST_API_LEVEL instead of DEVICE_INITIAL_SDK_INT.
+            if (TextUtils.isEmpty(SystemProperties.get(
+                    PIHOOKS_PREFIX + "DEVICE_INITIAL_SDK_INT", null))) {
+                final String firstApi = SystemProperties.get(
+                        PIHOOKS_PREFIX + "FIRST_API_LEVEL", null);
+                if (!TextUtils.isEmpty(firstApi)) {
+                    setPropValue(pkg, "DEVICE_INITIAL_SDK_INT", firstApi);
+                }
+            }
             final String fingerprint = SystemProperties.get(
                     PIHOOKS_PREFIX + "FINGERPRINT", null);
             if (TextUtils.isEmpty(fingerprint)) return;
-            // Brand/product/device, then RELEASE/ID/INCREMENTAL, then TYPE/TAGS.
-            // Some profiles lose the slash between RELEASE and ID, which turns the
-            // fingerprint into four colon-separated parts; accept that form too
-            // instead of rejecting the whole profile.
-            final String[] parts = fingerprint.split(":");
-            final String middle;
-            final String tail;
-            if (parts.length == 3) {
-                middle = parts[1];
-                tail = parts[2];
-            } else if (parts.length == 4 && parts[1].indexOf('/') < 0) {
-                middle = parts[1] + "/" + parts[2];
-                tail = parts[3];
-            } else {
+            // Derive missing Build/Build.VERSION fields from FINGERPRINT without
+            // mutating the configured FINGERPRINT string itself, matching Lunaris-AOSP.
+            // Accepts both brand/product/device:RELEASE/ID/INCREMENTAL:TYPE/TAGS and
+            // the 4-colon canary form brand/product/device:RELEASE:ID/INCREMENTAL:TYPE/TAGS.
+            final int firstColon = fingerprint.indexOf(':');
+            final int lastColon = fingerprint.lastIndexOf(':');
+            if (firstColon <= 0 || lastColon <= firstColon) {
                 Log.w(TAG, "Ignoring malformed fingerprint: " + fingerprint);
                 return;
             }
-            final String brand = SystemProperties.get(PIHOOKS_PREFIX + "BRAND", null);
-            final String product = SystemProperties.get(PIHOOKS_PREFIX + "PRODUCT", null);
-            final String device = SystemProperties.get(PIHOOKS_PREFIX + "DEVICE", null);
-            if (!TextUtils.isEmpty(brand) && !TextUtils.isEmpty(product)
-                    && !TextUtils.isEmpty(device)) {
-                setPropValue(pkg, "FINGERPRINT",
-                        brand + "/" + product + "/" + device + ":" + middle + ":" + tail);
+            final String[] head = fingerprint.substring(0, firstColon).split("/");
+            if (head.length == 3) {
+                setPropIfAbsent(pkg, "BRAND", head[0]);
+                setPropIfAbsent(pkg, "PRODUCT", head[1]);
+                setPropIfAbsent(pkg, "DEVICE", head[2]);
             }
-            final String[] rel = middle.split("/");
+            final String middle = fingerprint.substring(firstColon + 1, lastColon);
+            final String[] rel = middle.split("[/:]", 3);
             if (rel.length == 3) {
-                setPropValue(pkg, "RELEASE", rel[0]);
-                setPropValue(pkg, "ID", rel[1]);
+                setPropIfAbsent(pkg, "RELEASE", rel[0]);
+                setPropIfAbsent(pkg, "ID", rel[1]);
+                setPropIfAbsent(pkg, "INCREMENTAL", rel[2]);
             }
-            final String[] typeTags = tail.split("/");
+            final String[] typeTags = fingerprint.substring(lastColon + 1).split("/");
             if (typeTags.length == 2) {
-                setPropValue(pkg, "TYPE", typeTags[0]);
-                setPropValue(pkg, "TAGS", typeTags[1]);
+                setPropIfAbsent(pkg, "TYPE", typeTags[0]);
+                setPropIfAbsent(pkg, "TAGS", typeTags[1]);
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to spoof Build props for " + pkg, e);
+        }
+    }
+
+    private static void setPropIfAbsent(String pkg, String key, String value) {
+        if (!TextUtils.isEmpty(value)
+                && TextUtils.isEmpty(SystemProperties.get(PIHOOKS_PREFIX + key, null))) {
+            setPropValue(pkg, key, value);
         }
     }
 

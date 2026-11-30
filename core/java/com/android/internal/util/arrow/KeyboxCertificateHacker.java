@@ -143,7 +143,12 @@ public final class KeyboxCertificateHacker {
             if (KeyboxAttestationUtils.isNullOrZero(bootKey)) {
                 bootKey = KeyboxAttestationUtils.getBootKey();
             }
-            byte[] bootHash = rootOfTrustOctet(originalRootOfTrust, 3);
+            // Prefer ro.boot.vbmeta.digest when init populated it so the attested
+            // verifiedBootHash matches the system property Play Integrity checks.
+            byte[] bootHash = KeyboxAttestationUtils.getPropBootHash();
+            if (KeyboxAttestationUtils.isNullOrZero(bootHash)) {
+                bootHash = rootOfTrustOctet(originalRootOfTrust, 3);
+            }
             if (KeyboxAttestationUtils.isNullOrZero(bootHash)) {
                 bootHash = KeyboxAttestationUtils.getBootHash();
             }
