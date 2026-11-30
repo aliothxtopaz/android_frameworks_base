@@ -2393,6 +2393,32 @@ public final class DisplayManagerService extends SystemService {
         }
     }
 
+    /**
+     * A media projection display mirrors the default display, so isUidPresentOnDisplay()
+     * is true for every uid and hasAccess() never filters it out. While the capture status
+     * is hidden, keep it out of display enumeration for everyone except the owner and the
+     * system; the recorder itself still needs the display to exist.
+     */
+    @GuardedBy("mSyncRoot")
+    private boolean isHiddenCaptureDisplayLocked(int displayId, int callingUid) {
+        if (!mHideScreenCaptureStatus) {
+            return false;
+        }
+        if (callingUid == Process.SYSTEM_UID || callingUid == Process.ROOT_UID) {
+            return false;
+        }
+        final LogicalDisplay display = mLogicalDisplayMapper.getDisplayLocked(displayId);
+        if (display == null) {
+            return false;
+        }
+        final DisplayInfo info = display.getDisplayInfoLocked();
+        if ((info.flags & Display.FLAG_PRIVATE) == 0 || info.ownerUid == callingUid) {
+            return false;
+        }
+        final IntArray accessUids = mDisplayAccessUIDs.get(displayId);
+        return accessUids == null || accessUids.indexOf(callingUid) == -1;
+    }
+
     private void sendDisplayEventLocked(@NonNull LogicalDisplay display, @DisplayEvent int event) {
         // Only send updates outside of DisplayManagerService for enabled displays
         if (display.isEnabledLocked()) {
@@ -2985,7 +3011,18 @@ public final class DisplayManagerService extends SystemService {
             final long token = Binder.clearCallingIdentity();
             try {
                 synchronized (mSyncRoot) {
-                    return mLogicalDisplayMapper.getDisplayIdsLocked(callingUid, includeDisabled);
+                    final int[] ids =
+                            mLogicalDisplayMapper.getDisplayIdsLocked(callingUid, includeDisabled);
+                    if (!mHideScreenCaptureStatus) {
+                        return ids;
+                    }
+                    int kept = 0;
+                    for (int i = 0; i < ids.length; i++) {
+                        if (!isHiddenCaptureDisplayLocked(ids[i], callingUid)) {
+                            ids[kept++] = ids[i];
+                        }
+                    }
+                    return kept == ids.length ? ids : Arrays.copyOfRange(ids, 0, kept);
                 }
             } finally {
                 Binder.restoreCallingIdentity(token);
