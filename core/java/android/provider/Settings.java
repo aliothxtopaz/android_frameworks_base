@@ -7258,6 +7258,78 @@ public final class Settings {
         public static final String CUSTOM_BUGREPORT_HANDLER_USER = "custom_bugreport_handler_user";
 
         /**
+         * Whether advanced app spoofing (GPU/CPU model spoofing) is enabled.
+         * @hide
+         */
+        @Readable
+        public static final String ADVANCED_APP_SPOOF_ENABLED = "advanced_app_spoof_enabled";
+
+        /**
+         * JSON configuration for advanced app spoofing (package -> GPU/CPU profiles).
+         * @hide
+         */
+        @Readable
+        public static final String ADVANCED_APP_SPOOF_CONFIG = "advanced_app_spoof_config";
+
+        /**
+         * Whether per-app device spoofing is enabled.
+         * @hide
+         */
+        @Readable
+        public static final String PER_APPS_DEVICE_SPOOF_ENABLED = "per_apps_device_spoof_enabled";
+
+        /**
+         * Comma-separated "package:profileId" per-app device spoof map.
+         * @hide
+         */
+        @Readable
+        public static final String PER_APPS_DEVICE_SPOOF = "per_apps_device_spoof";
+
+        /**
+         * Cached per-app device spoof map.
+         * @hide
+         */
+        @Readable
+        public static final String PER_APPS_DEVICE_SPOOF_CACHE = "per_apps_device_spoof_cache";
+
+        /**
+         * JSON array of custom user-defined spoof profiles.
+         * @hide
+         */
+        @Readable
+        public static final String CUSTOM_SPOOF_PROFILES = "custom_spoof_profiles";
+
+        /**
+         * @hide
+         */
+        public static final String SPOOF_PIF_CONFIG = "spoof_pif_config";
+
+        /**
+         * @hide
+         */
+        public static final String SPOOF_PIF_PHOTOS = "spoof_pif_photos";
+
+        /**
+         * @hide
+         */
+        public static final String SPOOF_GAMEPROPS_CONFIG = "spoof_gameprops_config";
+
+        /**
+         * @hide
+         */
+        public static final String SPOOF_TRICKYSTORE_TARGET = "spoof_trickystore_target";
+
+        /**
+         * @hide
+         */
+        public static final String SPOOF_TRICKYSTORE_KEYBOX = "spoof_trickystore_keybox";
+
+        /**
+         * @hide
+         */
+        public static final String SPOOF_TRICKYSTORE_PATCH = "spoof_trickystore_patch";
+
+        /**
          * @deprecated Use {@link android.provider.Settings.Global#ADB_ENABLED} instead
          */
         @Deprecated

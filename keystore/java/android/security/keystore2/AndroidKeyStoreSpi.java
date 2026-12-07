@@ -35,6 +35,8 @@ import android.security.keystore.KeyProperties;
 import android.security.keystore.KeyProtection;
 import android.security.keystore.SecureKeyImportUnavailableException;
 import android.security.keystore.WrappedKeyEntry;
+import android.security.trickystore.CertificateHacker;
+import android.security.trickystore.TrickyStoreService;
 import android.system.keystore2.AuthenticatorSpec;
 import android.system.keystore2.Domain;
 import android.system.keystore2.IKeystoreSecurityLevel;
@@ -113,6 +115,11 @@ public class AndroidKeyStoreSpi extends KeyStoreSpi {
 
     private KeyStore2 mKeyStore;
     private @KeyProperties.Namespace int mNamespace = KeyProperties.NAMESPACE_APPLICATION;
+    // CertificateHacker re-signs a hardware leaf with the keybox issuer. The
+    // same-key shortcut relies on chain[1] being the keybox issuer, so avoid
+    // re-entering the hack from engineGetCertificate -> engineGetCertificateChain.
+    private static final ThreadLocal<Boolean> sInHack =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     @Override
     public Key engineGetKey(String alias, char[] password) throws NoSuchAlgorithmException,
@@ -208,7 +215,7 @@ public class AndroidKeyStoreSpi extends KeyStoreSpi {
 
         caList[0] = leaf;
 
-        return caList;
+        return hackCertificateChainIfNeeded(alias, caList);
     }
 
     @Override
@@ -221,7 +228,15 @@ public class AndroidKeyStoreSpi extends KeyStoreSpi {
 
         byte[] encodedCert = response.metadata.certificate;
         if (encodedCert != null) {
-            return toCertificate(encodedCert);
+            X509Certificate leaf = toCertificate(encodedCert);
+            if (leaf == null) return null;
+            // Ordinary X.509 keys need no second Keystore read. Attested keys
+            // may have a replacement leaf in the chain retrieval path.
+            if (leaf.getExtensionValue("1.3.6.1.4.1.11129.2.1.17") == null) {
+                return leaf;
+            }
+            Certificate[] chain = engineGetCertificateChain(alias);
+            return chain != null && chain.length > 0 ? chain[0] : leaf;
         }
 
         encodedCert = response.metadata.certificateChain;
@@ -254,6 +269,51 @@ public class AndroidKeyStoreSpi extends KeyStoreSpi {
             Log.w(NAME, "Couldn't parse certificates in keystore", e);
             return new ArrayList<X509Certificate>();
         }
+    }
+
+    private static Certificate[] hackCertificateChainIfNeeded(
+            String alias, Certificate[] chain) {
+        if (chain == null || chain.length == 0
+                || "TrickyStoreTeeCheck".equals(alias)
+                || "trickystore_attestation_key".equals(alias)) {
+            return chain;
+        }
+        if (sInHack.get()) {
+            return chain;
+        }
+        sInHack.set(Boolean.TRUE);
+        try {
+            TrickyStoreService service = TrickyStoreService.getInstance();
+            if (!service.hasKeyboxes()) {
+                return chain;
+            }
+
+            // The SPI executes inside the requesting app process. Binder's
+            // calling UID can refer to an unrelated nested Binder transaction.
+            int callingUid = android.os.Process.myUid();
+            if (android.app.ActivityThread.getPackageManager() == null) {
+                return chain;
+            }
+            String[] packages = android.app.ActivityThread.getPackageManager()
+                    .getPackagesForUid(callingUid);
+
+            if (service.needHack(callingUid, packages)) {
+                Certificate[] hackedChain =
+                        CertificateHacker.hackCertificateChain(chain, packages);
+                if (hackedChain != null) {
+                    if (hackedChain != chain) {
+                        Log.d(TAG, "TrickyStore: Updated certificate chain for uid="
+                                + callingUid);
+                    }
+                    return hackedChain;
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "TrickyStore: Failed to hack certificate chain", e);
+        } finally {
+            sInHack.set(Boolean.FALSE);
+        }
+        return chain;
     }
 
     @Override

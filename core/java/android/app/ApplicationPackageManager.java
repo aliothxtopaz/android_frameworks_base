@@ -107,6 +107,7 @@ import android.os.storage.VolumeInfo;
 import android.permission.PermissionControllerManager;
 import android.permission.PermissionManager;
 import android.provider.Settings;
+import android.security.pif.PlayIntegritySpoofService;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -812,6 +813,13 @@ public class ApplicationPackageManager extends PackageManager {
 
     @Override
     public boolean hasSystemFeature(String name, int version) {
+        if (PlayIntegritySpoofService.isPhotosPackage(ActivityThread.currentPackageName())) {
+            PlayIntegritySpoofService pifService = PlayIntegritySpoofService.getInstance();
+            Boolean spoofedResult = pifService.hasSystemFeature(name, version);
+            if (spoofedResult != null) {
+                return spoofedResult;
+            }
+        }
         return PropImitationHooks.hasSystemFeature(name,
                 mHasSystemFeatureCache.query(new HasSystemFeatureQuery(name, version)));
     }
