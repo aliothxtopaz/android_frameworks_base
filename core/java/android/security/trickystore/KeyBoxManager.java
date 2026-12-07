@@ -507,7 +507,11 @@ public class KeyBoxManager {
                         ecParams.getCurve(), ecParams.getG(), ecParams.getN(), ecParams.getH());
                 ECPrivateKeyParameters privParams = new ECPrivateKeyParameters(
                         ecPrivateKey.getKey(), domainParams);
-                return new BCECPrivateKey(algorithm, privParams, null);
+                com.android.internal.org.bouncycastle.jce.spec.ECParameterSpec spec =
+                        new com.android.internal.org.bouncycastle.jce.spec.ECParameterSpec(
+                                ecParams.getCurve(), ecParams.getG(), ecParams.getN(),
+                                ecParams.getH());
+                return new BCECPrivateKey(algorithm, privParams, null, spec, null);
             } catch (Exception e) {
                 PrivateKeyInfo pkInfo = PrivateKeyInfo.getInstance(asn1);
                 return new EC().generatePrivate(pkInfo);

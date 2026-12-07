@@ -217,6 +217,10 @@ public class TrickyStoreService {
         FetchResult fetched = fetchFromAms(am -> am.getSpoofTrickyStoreTarget());
         if (!fetched.success) return;
         if (fetched.value == null || fetched.value.trim().isEmpty()) {
+            if (!mPackageModes.isEmpty()) {
+                Log.i(TAG, "Cleared target policies (value "
+                        + (fetched.value == null ? "denied/null" : "empty") + ")");
+            }
             mPackageModes = Collections.emptyMap();
             return;
         }
@@ -300,7 +304,12 @@ public class TrickyStoreService {
         if (!fetched.success) return;
         String raw = fetched.value;
         if (raw == null || raw.trim().isEmpty()) {
-            // A successful empty response means the config was explicitly deleted.
+            // A successful empty response means the config was explicitly deleted,
+            // or the caller was denied by the AxSpoofManager keybox ACL.
+            if (mKeyBoxManager.hasKeyboxes()) {
+                Log.i(TAG, "Clearing keyboxes: config "
+                        + (raw == null ? "denied/null" : "empty"));
+            }
             mKeyBoxManager.clear();
             mLastKeyboxFingerprint = null;
             return;

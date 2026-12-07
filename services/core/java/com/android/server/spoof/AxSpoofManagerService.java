@@ -24,6 +24,8 @@ import android.os.Process;
 import android.os.Binder;
 import android.os.UserHandle;
 import android.provider.Settings;
+import android.security.trickystore.TrickyStoreService;
+import android.text.TextUtils;
 import android.util.Slog;
 
 import com.android.internal.os.BackgroundThread;
@@ -83,6 +85,7 @@ public final class AxSpoofManagerService extends SystemService {
         BackgroundThread.getHandler().post(() -> {
             mUserId = userId;
             refreshAll();
+            maybeSeedDefaultTrickyStoreTargets();
             Slog.i(TAG, "Spoof config reloaded for user " + userId);
             restartPifTargets();
             restartPhotos();
@@ -95,6 +98,7 @@ public final class AxSpoofManagerService extends SystemService {
         }
         mUserId = ActivityManager.getCurrentUser();
         refreshAll();
+        maybeSeedDefaultTrickyStoreTargets();
         registerObserver();
         mReady = true;
         Slog.i(TAG, "AxSpoofManager ready");
@@ -123,6 +127,11 @@ public final class AxSpoofManagerService extends SystemService {
                     restartPifTargets();
                 } else if (Settings.Secure.SPOOF_PIF_PHOTOS.equals(key)) {
                     restartPhotos();
+                } else if (Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(key)) {
+                    maybeSeedDefaultTrickyStoreTargets();
+                    restartTrickyStoreTargets();
+                } else if (Settings.Secure.SPOOF_TRICKYSTORE_TARGET.equals(key)) {
+                    restartTrickyStoreTargets();
                 }
             }
         };
@@ -154,6 +163,49 @@ public final class AxSpoofManagerService extends SystemService {
     private String readSetting(String key) {
         final int userId = mReady ? mUserId : UserHandle.USER_CURRENT;
         return Settings.Secure.getStringForUser(mResolver, key, userId);
+    }
+
+    /**
+     * Seeds the default TrickyStore targets when a keybox is present and the target
+     * setting has never been configured. An explicitly empty value is respected.
+     */
+    private void maybeSeedDefaultTrickyStoreTargets() {
+        final String keybox = mReady
+                ? getCached(Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX)
+                : readSetting(Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX);
+        if (TextUtils.isEmpty(keybox)) {
+            return;
+        }
+        final String current = mReady
+                ? getCached(Settings.Secure.SPOOF_TRICKYSTORE_TARGET)
+                : readSetting(Settings.Secure.SPOOF_TRICKYSTORE_TARGET);
+        if (current != null) {
+            return;
+        }
+        final boolean written = Settings.Secure.putStringForUser(mResolver,
+                Settings.Secure.SPOOF_TRICKYSTORE_TARGET,
+                TrickyStoreService.DEFAULT_TARGET_LIST, mUserId);
+        if (!written) {
+            Slog.w(TAG, "Failed to seed default TrickyStore targets");
+            return;
+        }
+        refreshKey(Settings.Secure.SPOOF_TRICKYSTORE_TARGET);
+        Slog.i(TAG, "Seeded default TrickyStore targets");
+    }
+
+    /** Restarts apps that consume the TrickyStore keybox/target configuration. */
+    private void restartTrickyStoreTargets() {
+        try {
+            ActivityManager am = getContext().getSystemService(ActivityManager.class);
+            if (am == null) {
+                return;
+            }
+            am.forceStopPackageAsUser(VENDING_PACKAGE, mUserId);
+            am.forceStopPackageAsUser("com.google.android.gms", mUserId);
+            killProcesses(am, DROIDGUARD_PROCESS, false);
+        } catch (Throwable t) {
+            Slog.w(TAG, "Failed to restart TrickyStore targets", t);
+        }
     }
 
     /** Restarts DroidGuard and Play Store so they pick up a new PIF config. */
@@ -214,8 +266,16 @@ public final class AxSpoofManagerService extends SystemService {
         if (UserHandle.getUserId(uid) != mUserId) return false;
         String[] packages = getContext().getPackageManager().getPackagesForUid(uid);
         if (packages == null) return false;
+        for (String pkg : packages) {
+            if (TrickyStoreService.XPOSED_PACKAGES.contains(pkg)) {
+                return false;
+            }
+        }
         String targets = getCached(Settings.Secure.SPOOF_TRICKYSTORE_TARGET);
-        if (targets == null) return false;
+        if (targets == null) {
+            Slog.i(TAG, "TrickyStore keybox denied: target list not configured (uid=" + uid + ")");
+            return false;
+        }
         boolean allowed = false;
         try {
             if (targets.trim().startsWith("[")) {
@@ -247,6 +307,10 @@ public final class AxSpoofManagerService extends SystemService {
             }
         } catch (Exception e) {
             return false;
+        }
+        if (!allowed) {
+            Slog.i(TAG, "TrickyStore keybox denied: uid=" + uid
+                    + " not present in target list");
         }
         return allowed;
     }
