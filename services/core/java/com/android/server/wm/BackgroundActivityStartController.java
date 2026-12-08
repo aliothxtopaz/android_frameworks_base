@@ -244,7 +244,9 @@ public class BackgroundActivityStartController {
         }
         // don't abort if the callingUid has a visible window or is a persistent system process
         final int callingUidProcState = mService.mActiveUids.getUidState(callingUid);
-        final boolean callingUidHasAnyVisibleWindow = mService.hasActiveVisibleWindow(callingUid);
+        final boolean callingUidHasAnyVisibleWindow =
+                mService.mVisibleActivityProcessTracker.hasVisibleNotPinnedActivity(callingUid)
+                        || mService.mActiveUids.hasNonAppVisibleWindow(callingUid);
         final boolean isCallingUidPersistentSystemProcess =
                 callingUidProcState <= ActivityManager.PROCESS_STATE_PERSISTENT_UI;
 
@@ -272,7 +274,9 @@ public class BackgroundActivityStartController {
         final boolean realCallingUidHasAnyVisibleWindow =
                 (callingUid == realCallingUid)
                         ? callingUidHasAnyVisibleWindow
-                        : mService.hasActiveVisibleWindow(realCallingUid);
+                        : (mService.mVisibleActivityProcessTracker.hasVisibleNotPinnedActivity(
+                                realCallingUid) || mService.mActiveUids.hasNonAppVisibleWindow(
+                                realCallingUid));
         final int realCallingAppId = UserHandle.getAppId(realCallingUid);
         final boolean isRealCallingUidPersistentSystemProcess =
                 (callingUid == realCallingUid)
@@ -287,7 +291,7 @@ public class BackgroundActivityStartController {
             int realCallingSdkSandboxUidToAppUid =
                     Process.getAppUidForSdkSandboxUid(realCallingUid);
 
-            if (mService.hasActiveVisibleWindow(realCallingSdkSandboxUidToAppUid)) {
+            if (mService.hasActiveVisibleNotPinnedWindow(realCallingSdkSandboxUidToAppUid)) {
                 return logStartAllowedAndReturnCode(BAL_ALLOW_SDK_SANDBOX,
                         /*background*/ false, callingUid, realCallingUid, intent,
                         "uid in SDK sandbox has visible (non-toast) window");

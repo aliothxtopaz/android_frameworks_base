@@ -32,6 +32,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
 import android.metrics.LogMaker;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.UserHandle;
@@ -47,6 +48,7 @@ import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
 import android.text.method.LinkMovementMethod;
 import android.text.style.ClickableSpan;
+import android.text.style.URLSpan;
 import android.util.ArraySet;
 import android.util.Pair;
 import android.util.Slog;
@@ -160,8 +162,6 @@ final class SaveUi {
 
     private final @NonNull OneActionThenDestroyListener mListener;
 
-    private final @NonNull OverlayControl mOverlayControl;
-
     private final CharSequence mTitle;
     private final CharSequence mSubTitle;
     private final PendingUi mPendingUi;
@@ -173,24 +173,25 @@ final class SaveUi {
 
     private boolean mDestroyed;
 
+    // System has all permissions, see b/228957088
+    @SuppressWarnings("AndroidFrameworkRequiresPermission")
     SaveUi(@NonNull Context context, @NonNull PendingUi pendingUi,
            @NonNull CharSequence serviceLabel, @NonNull Drawable serviceIcon,
            @Nullable String servicePackageName, @NonNull ComponentName componentName,
            @NonNull SaveInfo info, @NonNull ValueFinder valueFinder,
-           @NonNull OverlayControl overlayControl, @NonNull OnSaveListener listener,
-           boolean nightMode, boolean isUpdate, boolean compatMode, boolean showServiceIcon) {
+           @NonNull OnSaveListener listener, boolean nightMode, boolean isUpdate,
+           boolean compatMode, boolean showServiceIcon) {
         if (sVerbose) {
             Slogf.v(TAG, "nightMode: %b displayId: %d", nightMode, context.getDisplayId());
         }
         mThemeId = nightMode ? THEME_ID_DARK : THEME_ID_LIGHT;
         mPendingUi = pendingUi;
         mListener = new OneActionThenDestroyListener(listener);
-        mOverlayControl = overlayControl;
         mServicePackageName = servicePackageName;
         mComponentName = componentName;
         mCompatMode = compatMode;
 
-        context = new ContextThemeWrapper(context, mThemeId) {
+        context = new ContextThemeWrapper(Helper.getUserContext(context), mThemeId) {
             @Override
             public void startActivity(Intent intent) {
                 if (resolveActivity(intent) == null) {
@@ -200,17 +201,22 @@ final class SaveUi {
                     return;
                 }
                 intent.putExtra(AutofillManager.EXTRA_RESTORE_CROSS_ACTIVITY, true);
+                // We must add the token to the intent *before* creating the PendingIntent
+                // because we are using FLAG_IMMUTABLE. Immutable PendingIntents ignore
+                // extras added via fill-in intents later.
+                addRestoreSessionToken(intent);
 
                 PendingIntent p = PendingIntent.getActivityAsUser(this, /* requestCode= */ 0,
                         intent,
-                        PendingIntent.FLAG_MUTABLE
-                                | PendingIntent.FLAG_ALLOW_UNSAFE_IMPLICIT_INTENT,
+                        PendingIntent.FLAG_IMMUTABLE,
                         /* options= */ null, UserHandle.CURRENT);
                 if (sDebug) {
                     Slog.d(TAG, "startActivity add save UI restored with intent=" + intent);
                 }
-                // Apply restore mechanism
-                startIntentSenderWithRestore(p, intent);
+                // Since the PendingIntent is created with FLAG_IMMUTABLE, the fill-in intent
+                // passed below is ignored for filling in data. We pass an empty Intent to make
+                // this explicit and avoid confusion.
+                startIntentSenderWithRestore(p, new Intent());
             }
 
             private ComponentName resolveActivity(Intent intent) {
@@ -229,6 +235,7 @@ final class SaveUi {
                 return null;
             }
         };
+
         final LayoutInflater inflater = LayoutInflater.from(context);
         final View view = inflater.inflate(R.layout.autofill_save, null);
 
@@ -360,6 +367,7 @@ final class SaveUi {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
         window.setGravity(Gravity.BOTTOM | Gravity.CENTER);
         window.setCloseOnTouchOutside(true);
+        window.setHideOverlayWindows(true);
         final WindowManager.LayoutParams params = window.getAttributes();
 
         params.accessibilityTitle = context.getString(R.string.autofill_save_accessibility_title);
@@ -407,6 +415,10 @@ final class SaveUi {
                         return false;
                     }
 
+                    // For custom descriptions, we cannot modify the base intent of the
+                    // PendingIntent (provided by the Autofill provider). We add the token to the
+                    // fill-in intent.
+                    addRestoreSessionToken(intent);
                     startIntentSenderWithRestore(pendingIntent, intent);
                     return true;
         };
@@ -510,21 +522,22 @@ final class SaveUi {
             @NonNull Intent intent) {
         if (sVerbose) Slog.v(TAG, "Intercepting custom description intent");
 
-        // We need to hide the Save UI before launching the pending intent, and
-        // restore back it once the activity is finished, and that's achieved by
-        // adding a custom extra in the activity intent.
-        final IBinder token = mPendingUi.getToken();
-        intent.putExtra(AutofillManager.EXTRA_RESTORE_SESSION_TOKEN, token);
-
         mListener.startIntentSender(pendingIntent.getIntentSender(), intent);
         mPendingUi.setState(PendingUi.STATE_PENDING);
 
-        if (sDebug) Slog.d(TAG, "hiding UI until restored with token " + token);
+        if (sDebug) Slog.d(TAG, "hiding UI until restored with token " + mPendingUi.getToken());
         hide();
 
         final LogMaker log = newLogMaker(MetricsEvent.AUTOFILL_SAVE_LINK_TAPPED, mType);
         log.setType(MetricsEvent.TYPE_OPEN);
         mMetricsLogger.write(log);
+    }
+
+    private void addRestoreSessionToken(@NonNull Intent intent) {
+        // We need to hide the Save UI before launching the pending intent, and
+        // restore back it once the activity is finished, and that's achieved by
+        // adding a custom extra in the activity intent.
+        intent.putExtra(AutofillManager.EXTRA_RESTORE_SESSION_TOKEN, mPendingUi.getToken());
     }
 
     private void applyTextViewStyle(@NonNull View rootView) {
@@ -557,7 +570,38 @@ final class SaveUi {
             return;
         }
 
-        textView.setMovementMethod(LinkMovementMethod.getInstance());
+        boolean spansRemoved = false;
+        boolean hasValidLink = false;
+        for (ClickableSpan span : spans) {
+            if (span instanceof URLSpan) {
+                URLSpan urlSpan = (URLSpan) span;
+                String url = urlSpan.getURL();
+                // If the URL is invalid, remove the span to prevent it from appearing as a link.
+                // We strictly allow only http/https schemes to prevent custom scheme hijacking.
+                if (url == null || !isHttpOrHttps(Uri.parse(url))) {
+                    ssb.removeSpan(span);
+                    spansRemoved = true;
+                } else {
+                    hasValidLink = true;
+                }
+            } else {
+                hasValidLink = true;
+            }
+        }
+
+        if (spansRemoved) {
+            textView.setText(ssb);
+        }
+
+        if (hasValidLink) {
+            textView.setMovementMethod(LinkMovementMethod.getInstance());
+        }
+    }
+
+    private static boolean isHttpOrHttps(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     }
 
     private void setServiceIcon(Context context, View view, Drawable serviceIcon) {
@@ -634,16 +678,11 @@ final class SaveUi {
     private void show() {
         Slog.i(TAG, "Showing save dialog: " + mTitle);
         mDialog.show();
-        mOverlayControl.hideOverlays();
-   }
+    }
 
     PendingUi hide() {
         if (sVerbose) Slog.v(TAG, "Hiding save dialog.");
-        try {
-            mDialog.hide();
-        } finally {
-            mOverlayControl.showOverlays();
-        }
+        mDialog.hide();
         return mPendingUi;
     }
 
@@ -652,16 +691,12 @@ final class SaveUi {
     }
 
     void destroy() {
-        try {
-            if (sDebug) Slog.d(TAG, "destroy()");
-            throwIfDestroyed();
-            mListener.onDestroy();
-            mHandler.removeCallbacksAndMessages(mListener);
-            mDialog.dismiss();
-            mDestroyed = true;
-        } finally {
-            mOverlayControl.showOverlays();
-        }
+        if (sDebug) Slog.d(TAG, "destroy()");
+        throwIfDestroyed();
+        mListener.onDestroy();
+        mHandler.removeCallbacksAndMessages(mListener);
+        mDialog.dismiss();
+        mDestroyed = true;
     }
 
     private void throwIfDestroyed() {

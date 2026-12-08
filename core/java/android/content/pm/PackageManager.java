@@ -7203,20 +7203,46 @@ public abstract class PackageManager {
      * Intent.resolveActivity(PackageManager)} do.
      * </p>
      *
-     * Use {@link #resolveActivityAsUser(Intent, ResolveInfoFlags, int)} when long flags are needed.
+     * Use {@link #resolveActivityAsUser(Intent, String, ResolveInfoFlags, int)}
+     * when long flags are needed.
      *
      * @param intent An intent containing all of the desired specification
      *            (action, data, type, category, and/or component).
+     * @param resolvedType A nullable resolved type for the intent's data.
+     *            Specified explicitly when the data type contained in the
+     *            intent cannot be trusted. If null is provided, the type will
+     *            be obtained from the intent using
+     *            {@link Intent#resolveTypeIfNeeded}.
      * @param flags Additional option flags to modify the data returned. The
      *            most important is {@link #MATCH_DEFAULT_ONLY}, to limit the
      *            resolution to only those activities that support the
-     *            {@link android.content.Intent#CATEGORY_DEFAULT}.
+     *            {@link Intent#CATEGORY_DEFAULT}.
      * @param userId The user id.
      * @return Returns a ResolveInfo object containing the final activity intent
      *         that was determined to be the best action. Returns null if no
      *         matching activity was found. If multiple matching activities are
      *         found and there is no default set, returns a ResolveInfo object
      *         containing something else, such as the activity resolver.
+     * @hide
+     */
+    @Nullable
+    public ResolveInfo resolveActivityAsUser(@NonNull Intent intent,
+            @Nullable String resolvedType, int flags, @UserIdInt int userId) {
+        return resolveActivityAsUser(intent, resolvedType, ResolveInfoFlags.of(flags), userId);
+    }
+
+    /**
+     * See {@link #resolveActivityAsUser(Intent, String, int, int)}.
+     * @hide
+     */
+    @Nullable
+    public ResolveInfo resolveActivityAsUser(@NonNull Intent intent,
+            @Nullable String resolvedType, @NonNull ResolveInfoFlags flags, @UserIdInt int userId) {
+        throw new UnsupportedOperationException(
+                "resolveActivityAsUser not implemented in subclass");
+    }
+     /**
+     * See {@link #resolveActivityAsUser(Intent, String, int, int)}.
      * @hide
      */
     @SuppressWarnings("HiddenAbstractMethod")
@@ -7226,7 +7252,7 @@ public abstract class PackageManager {
             int flags, @UserIdInt int userId);
 
     /**
-     * See {@link #resolveActivityAsUser(Intent, int, int)}.
+     * See {@link #resolveActivityAsUser(Intent, String, int, int)}.
      * @hide
      */
     @Nullable
@@ -7905,10 +7931,29 @@ public abstract class PackageManager {
             @Nullable ApplicationInfo appInfo);
 
     /**
+     * Retrieve an image from a package, with optional capping for icons.
+     *
+     * @param packageName The name of the package from which to load the resource.
+     * @param resid The resource identifier.
+     * @param appInfo ApplicationInfo of the target package.
+     * @param isIcon Whether the resource is an icon and should be capped.
+     * @return Drawable An object that can be used to draw this resource, or null.
+     * @hide
+     */
+    @Nullable
+    public Drawable getDrawableInternal(@NonNull String packageName, @DrawableRes int resid,
+            @Nullable ApplicationInfo appInfo, boolean isIcon) {
+        return getDrawable(packageName, resid, appInfo);
+    }
+
+    /**
      * Retrieve the icon associated with an activity.  Given the full name of
      * an activity, retrieves the information about it and calls
      * {@link ComponentInfo#loadIcon ComponentInfo.loadIcon()} to return its icon.
      * If the activity cannot be found, NameNotFoundException is thrown.
+     *
+     * <p>The returned drawable is subject to the same size capping limits as described
+     * in {@link #getApplicationIcon(ApplicationInfo)}.</p>
      *
      * @param activityName Name of the activity whose icon is to be retrieved.
      *
@@ -7949,6 +7994,9 @@ public abstract class PackageManager {
      * an activity, retrieves the information about it and calls
      * {@link ComponentInfo#loadIcon ComponentInfo.loadIcon()} to return its
      * banner. If the activity cannot be found, NameNotFoundException is thrown.
+     *
+     * <p>The returned drawable is subject to the same size capping limits as described
+     * in {@link #getApplicationIcon(ApplicationInfo)}.</p>
      *
      * @param activityName Name of the activity whose banner is to be retrieved.
      * @return Returns the image of the banner, or null if the activity has no
@@ -7993,6 +8041,10 @@ public abstract class PackageManager {
      * Retrieve the icon associated with an application.  If it has not defined
      * an icon, the default app icon is returned.  Does not return null.
      *
+     * <p>Note: The returned drawable's dimensions are capped to a maximum size of
+     * {@code 2048 x 2048} pixels. If the resource's intrinsic dimensions exceed this limit,
+     * it will be downsampled automatically, preserving its aspect ratio.</p>
+     *
      * @param info Information about application being queried.
      *
      * @return Returns the image of the icon, or the default application icon
@@ -8008,6 +8060,10 @@ public abstract class PackageManager {
      * application's package, retrieves the information about it and calls
      * getApplicationIcon() to return its icon. If the application cannot be
      * found, NameNotFoundException is thrown.
+     *
+     * <p>Note: The returned drawable's dimensions are capped to a maximum size of
+     * {@code 2048 x 2048} pixels. If the resource's intrinsic dimensions exceed this limit,
+     * it will be downsampled automatically, preserving its aspect ratio.</p>
      *
      * @param packageName Name of the package whose application icon is to be
      *                    retrieved.
@@ -8040,6 +8096,9 @@ public abstract class PackageManager {
      * getApplicationIcon() to return its banner. If the application cannot be
      * found, NameNotFoundException is thrown.
      *
+     * <p>The returned drawable is subject to the same size capping limits as described
+     * in {@link #getApplicationIcon(ApplicationInfo)}.</p>
+     *
      * @param packageName Name of the package whose application banner is to be
      *            retrieved.
      * @return Returns the image of the banner or null if the application has no
@@ -8057,6 +8116,9 @@ public abstract class PackageManager {
      * activity, retrieves the information about it and calls
      * {@link ComponentInfo#loadLogo ComponentInfo.loadLogo()} to return its
      * logo. If the activity cannot be found, NameNotFoundException is thrown.
+     *
+     * <p>The returned drawable is subject to the same size capping limits as described
+     * in {@link #getApplicationIcon(ApplicationInfo)}.</p>
      *
      * @param activityName Name of the activity whose logo is to be retrieved.
      * @return Returns the image of the logo or null if the activity has no logo
@@ -8110,6 +8172,9 @@ public abstract class PackageManager {
      * application's package, retrieves the information about it and calls
      * getApplicationLogo() to return its logo. If the application cannot be
      * found, NameNotFoundException is thrown.
+     *
+     * <p>The returned drawable is subject to the same size capping limits as described
+     * in {@link #getApplicationIcon(ApplicationInfo)}.</p>
      *
      * @param packageName Name of the package whose application logo is to be
      *                    retrieved.
@@ -8800,6 +8865,7 @@ public abstract class PackageManager {
      */
     @SuppressWarnings("HiddenAbstractMethod")
     @UnsupportedAppUsage
+    @RequiresPermission(Manifest.permission.CLEAR_APP_USER_DATA)
     public abstract void clearApplicationUserData(@NonNull String packageName,
             @Nullable IPackageDataObserver observer);
     /**
